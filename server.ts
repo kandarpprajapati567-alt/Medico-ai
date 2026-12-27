@@ -15,7 +15,7 @@ async function startServer() {
   app.use(express.json({ limit: '5mb' }));
   app.use(
     '/api/training/jobs/:id/checkpoint/upload',
-    express.raw({ type: 'application/octet-stream', limit: '250mb' })
+    express.raw({ type: 'application/octet-stream', limit: '600mb' })
   );
 
   // Mount Foundry Control Plane & Medical Engine APIs

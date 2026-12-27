@@ -51,7 +51,7 @@ class MedicoConfig:
         cfg = cls(
             vocab_size=vocab_size,
             hidden_size=int(pick("hidden_size", "hiddenSize", default=256)),
-            num_layers=int(pick("num_layers", "numHiddenLayers", "num_hidden_layers", default=4)),
+            num_layers=int(pick("num_layers", "numLayers", "numHiddenLayers", "num_hidden_layers", default=4)),
             num_attention_heads=int(pick("num_attention_heads", "numAttentionHeads", default=4)),
             num_key_value_heads=int(pick("num_key_value_heads", "numKeyValueHeads", default=pick("num_attention_heads", "numAttentionHeads", default=4))),
             intermediate_size=int(pick("intermediate_size", "intermediateSize", default=768)),

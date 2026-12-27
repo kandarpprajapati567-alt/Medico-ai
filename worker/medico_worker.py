@@ -23,6 +23,7 @@ import json
 import math
 import os
 import platform
+import subprocess
 import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -73,6 +74,104 @@ def detect_device_info() -> Dict[str, Any]:
         "vramTotalGb": 0.0,
         "cudaVersion": "none",
     }
+
+
+def query_gpu_utilization_pct() -> int:
+    """Reads live GPU utilization from nvidia-smi when available; returns 0 otherwise."""
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        ).strip()
+        if out:
+            first_line = out.splitlines()[0].strip()
+            return max(0, min(100, int(float(first_line))))
+    except Exception:
+        pass
+    return 0
+
+
+def assert_json_response(resp: requests.Response, context: str) -> Dict[str, Any]:
+    """Fails clearly if FOUNDRY_URL redirects to an HTML cookie/auth login page."""
+    ctype = resp.headers.get("content-type", "")
+    text_head = resp.text[:200].lstrip()
+    if "text/html" in ctype.lower() or text_head.lower().startswith(("<!doctype", "<html")):
+        raise RuntimeError(
+            f"{context} returned HTML instead of JSON (HTTP {resp.status_code}, url={resp.url}). "
+            "Verify FOUNDRY_URL is publicly reachable without interactive browser cookies "
+            "(do not use an auth-gated ais-dev preview URL from Google Colab)."
+        )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def make_grad_scaler(enabled: bool):
+    if hasattr(torch, "amp") and hasattr(torch.amp, "GradScaler"):
+        return torch.amp.GradScaler("cuda", enabled=enabled)
+    return torch.cuda.amp.GradScaler(enabled=enabled)
+
+
+def run_preflight(base_url: str, require_cuda: bool) -> Dict[str, Any]:
+    """Validates environment, CUDA, Foundry backend reachability, and job contract without training."""
+    dev = detect_device_info()
+    print(f"[Preflight] Python={platform.python_version()} | PyTorch={torch.__version__} | requests={requests.__version__}")
+    print(
+        f"[Preflight] Device={dev['deviceType'].upper()} | GPU={dev['gpuModel']} "
+        f"| VRAM={dev['vramTotalGb']} GB | CUDA={dev['cudaVersion']}"
+    )
+    if require_cuda and dev["deviceType"] != "cuda":
+        raise RuntimeError(
+            "CUDA GPU is required (--require-cuda) but torch.cuda.is_available() is False. "
+            "In Google Colab, select Runtime -> Change runtime type -> T4 GPU."
+        )
+
+    health_resp = requests.get(f"{base_url}/api/health", timeout=15)
+    health = assert_json_response(health_resp, "GET /api/health")
+    print(f"[Preflight] /api/health OK: {health}")
+
+    snap_resp = requests.get(f"{base_url}/api/snapshot", timeout=20)
+    snap = assert_json_response(snap_resp, "GET /api/snapshot")
+    archs = snap.get("architectures", [])
+    toks = snap.get("tokenizers", [])
+    dss = snap.get("datasets", [])
+    print(f"[Preflight] /api/snapshot OK: architectures={len(archs)} tokenizers={len(toks)} datasets={len(dss)}")
+    if not archs or not toks or not dss:
+        raise RuntimeError("Foundry snapshot is missing architectures, tokenizers, or datasets.")
+
+    nano = next((a for a in archs if a.get("id") == "arch-medico-lm-nano"), archs[0])
+    tok_meta = toks[0]
+    tok_full = assert_json_response(
+        requests.get(f"{base_url}/api/tokenizers/{tok_meta['id']}", timeout=15),
+        f"GET /api/tokenizers/{tok_meta['id']}",
+    )
+    tokenizer = MedicoTokenizer.from_dict(tok_full)
+    cfg = MedicoConfig.from_dict(nano, tokenizer_vocab_size=tokenizer.vocab_size)
+    cfg_errors = cfg.validate()
+    if cfg_errors:
+        raise RuntimeError(f"Architecture validation failed for {cfg.name}: {'; '.join(cfg_errors)}")
+    print(
+        f"[Preflight] Architecture OK: {cfg.name} v{cfg.version} | layers={cfg.num_layers} hidden={cfg.hidden_size} "
+        f"heads={cfg.num_attention_heads} kv_heads={cfg.num_key_value_heads} vocab={cfg.vocab_size} pos={cfg.positional_encoding}"
+    )
+
+    ds = next((d for d in dss if d.get("id") == "ds-medico-qa-bilingual-seed"), dss[0])
+    stats = assert_json_response(
+        requests.post(
+            f"{base_url}/api/datasets/{ds['id']}/stats",
+            json={"tokenizerId": tokenizer.id, "contextLength": 256},
+            timeout=20,
+        ),
+        f"POST /api/datasets/{ds['id']}/stats",
+    )
+    if not stats.get("ready"):
+        raise RuntimeError(f"Dataset {ds['id']} is not ready for training: {stats.get('errors')}")
+    print(
+        f"[Preflight] Dataset OK: {ds['id']} | train_tokens={stats['trainTokens']['totalTokens']} "
+        f"val_tokens={stats['valTokens']['totalTokens']} validationAvailable={stats['validationAvailable']}"
+    )
+    return {"device": dev, "architecture": nano, "tokenizer": tokenizer, "dataset": ds, "stats": stats}
 
 
 def sha256_file(path: str) -> str:
@@ -207,7 +306,13 @@ def upload_checkpoint_bundle(
     )
 
 
-def run_training_job(base_url: str, worker_id: str, job: Dict[str, Any], out_dir: str = "./checkpoints") -> None:
+def run_training_job(
+    base_url: str,
+    worker_id: str,
+    job: Dict[str, Any],
+    out_dir: str = "./checkpoints",
+    upload_optimizer: bool = False,
+) -> Optional[Dict[str, Any]]:
     os.makedirs(out_dir, exist_ok=True)
     job_id = job["id"]
     device_info = detect_device_info()
@@ -301,7 +406,7 @@ def run_training_job(base_url: str, worker_id: str, job: Dict[str, Any], out_dir
     req_mp = str(hp.get("mixedPrecision", "fp32")).lower()
     use_amp = device_type == "cuda" and req_mp in ("fp16", "bf16")
     amp_dtype = torch.bfloat16 if (use_amp and req_mp == "bf16" and torch.cuda.is_bf16_supported()) else torch.float16
-    scaler = torch.cuda.amp.GradScaler(enabled=(use_amp and amp_dtype == torch.float16))
+    scaler = make_grad_scaler(enabled=(use_amp and amp_dtype == torch.float16))
 
     # 5. Resume from verified checkpoint if requested
     start_step = 0
@@ -333,10 +438,14 @@ def run_training_job(base_url: str, worker_id: str, job: Dict[str, Any], out_dir
     )
 
     t_start = time.time()
+    if device_type == "cuda":
+        torch.cuda.reset_peak_memory_stats(0)
     model.train()
     last_train_loss = 0.0
     last_val_loss: Optional[float] = None
     last_perplexity: Optional[float] = None
+    last_uploaded_ckpt: Optional[Dict[str, Any]] = None
+    peak_vram_gb = 0.0
 
     for step in range(start_step + 1, total_steps + 1):
         if check_job_cancelled(base_url, job_id):
@@ -399,6 +508,9 @@ def run_training_job(base_url: str, worker_id: str, job: Dict[str, Any], out_dir
             if device_type == "cuda"
             else 0.0
         )
+        if device_type == "cuda":
+            peak_vram_gb = max(peak_vram_gb, round(torch.cuda.max_memory_allocated(0) / (1024 ** 3), 3))
+        gpu_util_pct = query_gpu_utilization_pct() if device_type == "cuda" else 0
 
         metric_payload: Dict[str, Any] = {
             "step": step,
@@ -407,6 +519,7 @@ def run_training_job(base_url: str, worker_id: str, job: Dict[str, Any], out_dir
             "valLoss": round(last_val_loss, 5) if last_val_loss is not None else None,
             "perplexity": last_perplexity,
             "learningRate": lr_now,
+            "gpuUtilPct": gpu_util_pct,
             "vramUsedGb": vram_gb,
             "tokensProcessed": tokens_processed,
             "throughputTokPerSec": throughput,
@@ -418,16 +531,15 @@ def run_training_job(base_url: str, worker_id: str, job: Dict[str, Any], out_dir
                 f"train_loss={last_train_loss:.4f} "
                 f"val_loss={f'{last_val_loss:.4f}' if last_val_loss is not None else 'n/a'} "
                 f"ppl={f'{last_perplexity:.2f}' if last_perplexity is not None else 'n/a'} "
-                f"tok/s={throughput:.1f}"
+                f"vram={vram_gb:.2f}GB (peak={peak_vram_gb:.2f}GB) util={gpu_util_pct}% tok/s={throughput:.1f}"
             ),
         }
         requests.post(f"{base_url}/api/training/jobs/{job_id}/metrics", json=metric_payload, timeout=15)
 
         if step == total_steps or step % ckpt_interval == 0:
             ckpt_path = os.path.join(out_dir, f"{job_id}-step{step}.pt")
-            bundle = {
+            upload_bundle = {
                 "model_state_dict": model.state_dict(),
-                "optimizer_state_dict": optimizer.state_dict(),
                 "architecture_config": cfg.to_dict(),
                 "tokenizer": tokenizer.to_dict(),
                 "training_config": hp,
@@ -446,12 +558,26 @@ def run_training_job(base_url: str, worker_id: str, job: Dict[str, Any], out_dir
                     "perplexity": last_perplexity,
                     "tokensProcessed": tokens_processed,
                     "durationSec": elapsed_sec,
+                    "peakVramGb": peak_vram_gb,
+                    "gpuUtilPct": gpu_util_pct,
                 },
                 "step": step,
                 "tokens_processed": tokens_processed,
                 "actual_device": device_type,
             }
-            torch.save(bundle, ckpt_path)
+            if upload_optimizer:
+                upload_bundle["optimizer_state_dict"] = optimizer.state_dict()
+            else:
+                # Preserve full optimizer state locally for same-runtime resume without bloating HTTP upload 3x.
+                full_local_path = os.path.join(out_dir, f"{job_id}-step{step}-full.pt")
+                torch.save({**upload_bundle, "optimizer_state_dict": optimizer.state_dict()}, full_local_path)
+            torch.save(upload_bundle, ckpt_path)
+            size_mb = os.path.getsize(ckpt_path) / (1024 ** 2)
+            if size_mb > 580:
+                raise RuntimeError(
+                    f"Checkpoint bundle ({size_mb:.1f} MB) exceeds the 580 MB upload safety limit. "
+                    "Omit --upload-optimizer or use a smaller architecture/vocab_size."
+                )
             upload_checkpoint_bundle(
                 base_url=base_url,
                 job_id=job_id,
@@ -462,13 +588,28 @@ def run_training_job(base_url: str, worker_id: str, job: Dict[str, Any], out_dir
                 val_loss=last_val_loss,
                 perplexity=last_perplexity,
             )
+            last_uploaded_ckpt = {
+                "path": ckpt_path,
+                "sha256": sha256_file(ckpt_path),
+                "sizeBytes": os.path.getsize(ckpt_path),
+                "step": step,
+                "trainLoss": last_train_loss,
+                "valLoss": last_val_loss,
+                "perplexity": last_perplexity,
+                "tokensProcessed": tokens_processed,
+                "durationSec": elapsed_sec,
+                "peakVramGb": peak_vram_gb,
+                "gpuUtilPct": gpu_util_pct,
+            }
 
+    total_duration = round(time.time() - t_start, 2)
     requests.post(
         f"{base_url}/api/training/jobs/{job_id}/complete",
-        json={"actualDevice": device_type, "tokensProcessed": tokens_processed, "durationSec": round(time.time() - t_start, 2)},
+        json={"actualDevice": device_type, "tokensProcessed": tokens_processed, "durationSec": total_duration},
         timeout=15,
     )
-    print(f"[Worker] Job {job_id} completed successfully on {device_type.upper()}.")
+    print(f"[Worker] Job {job_id} completed successfully on {device_type.upper()} in {total_duration}s (peak VRAM={peak_vram_gb:.2f} GB).")
+    return last_uploaded_ckpt
 
 
 def run_inference_request(base_url: str, req: Dict[str, Any], cache_dir: str = "./checkpoints") -> None:
@@ -553,10 +694,28 @@ def main() -> None:
     parser.add_argument("--name", default="Colab-PyTorch-Worker")
     parser.add_argument("--provider", choices=["colab", "remote_pytorch", "cloud_gpu", "local"], default="colab")
     parser.add_argument("--poll-seconds", type=int, default=6)
+    parser.add_argument("--require-cuda", action="store_true", help="Fail explicitly if CUDA is unavailable.")
+    parser.add_argument("--preflight-only", action="store_true", help="Run preflight checks and exit without polling.")
+    parser.add_argument("--upload-optimizer", action="store_true", help="Include optimizer_state_dict in uploaded .pt bundle.")
     args = parser.parse_args()
 
     base_url = args.url.rstrip("/")
     dev = detect_device_info()
+    print(
+        f"[Worker] Python={platform.python_version()} | PyTorch={torch.__version__} "
+        f"| Device={dev['deviceType'].upper()} | GPU={dev['gpuModel']} | VRAM={dev['vramTotalGb']} GB | CUDA={dev['cudaVersion']}"
+    )
+    if args.require_cuda and dev["deviceType"] != "cuda":
+        print(
+            "[Worker] ERROR: --require-cuda specified but torch.cuda.is_available() is False.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    if args.preflight_only:
+        run_preflight(base_url, require_cuda=args.require_cuda)
+        print("[Preflight] ALL CHECKS PASSED.")
+        return
 
     reg_resp = requests.post(
         f"{base_url}/api/workers/register",
@@ -572,8 +731,7 @@ def main() -> None:
         },
         timeout=15,
     )
-    reg_resp.raise_for_status()
-    worker_id = reg_resp.json()["id"]
+    worker_id = assert_json_response(reg_resp, "POST /api/workers/register")["id"]
     print(f"[Worker] Registered as {worker_id} | {dev['gpuModel']} ({dev['deviceType'].upper()}, {dev['vramTotalGb']} GB VRAM)")
 
     while True:
@@ -583,9 +741,10 @@ def main() -> None:
                 if dev["deviceType"] == "cuda"
                 else 0.0
             )
+            gpu_util = query_gpu_utilization_pct() if dev["deviceType"] == "cuda" else 0
             requests.post(
                 f"{base_url}/api/workers/{worker_id}/heartbeat",
-                json={"vramUsedGb": vram_used, "gpuUtilizationPct": 0, "status": "online"},
+                json={"vramUsedGb": vram_used, "gpuUtilizationPct": gpu_util, "status": "online"},
                 timeout=10,
             )
 
@@ -593,7 +752,7 @@ def main() -> None:
             if next_job_resp.status_code == 200:
                 job = next_job_resp.json().get("job")
                 if job:
-                    run_training_job(base_url, worker_id, job)
+                    run_training_job(base_url, worker_id, job, upload_optimizer=args.upload_optimizer)
                     continue
 
             next_inf_resp = requests.get(f"{base_url}/api/workers/{worker_id}/next-inference", timeout=10)
