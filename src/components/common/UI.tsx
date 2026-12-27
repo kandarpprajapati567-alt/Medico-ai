@@ -25,8 +25,8 @@ export function PanelHeader({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-start justify-between gap-3 px-5 py-4 border-b border-[#1F2837]">
-      <div className="min-w-0">
+    <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-3 px-5 py-4 border-b border-[#1F2837]">
+      <div className="min-w-0 flex-1">
         <h3 className="text-[15px] font-semibold text-[#E6ECF5] tracking-tight">{title}</h3>
         {subtitle && <p className="mt-0.5 text-xs text-[#8A99B0]">{subtitle}</p>}
       </div>

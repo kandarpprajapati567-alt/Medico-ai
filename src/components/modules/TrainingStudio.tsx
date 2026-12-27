@@ -1,6 +1,13 @@
 import React, { useState } from 'react';
 import { Download, Play, Server } from 'lucide-react';
-import type { GpuWorker, MedicalDataset, TrainingJob, TrainingMode, TransformerConfig } from '../../types/foundry';
+import type {
+  GpuWorker,
+  MedicalDataset,
+  TokenizerSummary,
+  TrainingJob,
+  TrainingMode,
+  TransformerConfig,
+} from '../../types/foundry';
 import { apiFetch } from '../../lib/apiClient';
 import {
   DangerButton,
@@ -20,12 +27,14 @@ import { LossCurveChart } from '../charts/ScientificCharts';
 
 export function TrainingStudio({
   architectures,
+  tokenizers,
   datasets,
   workers,
   jobs,
   onRefresh,
 }: {
   architectures: TransformerConfig[];
+  tokenizers: TokenizerSummary[];
   datasets: Omit<MedicalDataset, 'records' | 'splits'>[];
   workers: GpuWorker[];
   jobs: TrainingJob[];
@@ -34,14 +43,17 @@ export function TrainingStudio({
   const [experimentName, setExperimentName] = useState('medico-nano-bilingual-exp01');
   const [mode, setMode] = useState<TrainingMode>('pretrain_scratch');
   const [architectureId, setArchitectureId] = useState(architectures[0]?.id ?? '');
+  const [tokenizerId, setTokenizerId] = useState(tokenizers[0]?.id ?? '');
   const [datasetId, setDatasetId] = useState(datasets[0]?.id ?? '');
+  const [resumeCheckpointId, setResumeCheckpointId] = useState('');
   const [batchSize, setBatchSize] = useState(4);
   const [learningRate, setLearningRate] = useState(0.0003);
   const [epochs, setEpochs] = useState(3);
   const [optimizer, setOptimizer] = useState<'AdamW' | 'SGD' | 'Adafactor' | 'Lion'>('AdamW');
   const [mixedPrecision, setMixedPrecision] = useState<'fp32' | 'fp16' | 'bf16'>('bf16');
-  const [contextLength, setContextLength] = useState(512);
+  const [contextLength, setContextLength] = useState(256);
   const [gradAccum, setGradAccum] = useState(4);
+  const [gradClip, setGradClip] = useState(1.0);
   const [ckptInterval, setCkptInterval] = useState(10);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(jobs[0]?.id ?? null);
   const [busy, setBusy] = useState(false);
@@ -49,6 +61,11 @@ export function TrainingStudio({
   const [notice, setNotice] = useState<string | null>(null);
 
   const selectedJob = jobs.find((j) => j.id === selectedJobId) ?? jobs[0];
+  const resumableCheckpoints = jobs.flatMap((j) =>
+    j.checkpoints
+      .filter((c) => c.hasWeightsArtifact === true && c.checksumVerifiedByServer === true)
+      .map((c) => ({ jobName: j.experimentName, ckpt: c }))
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,7 +79,9 @@ export function TrainingStudio({
           experimentName: experimentName.trim(),
           mode,
           architectureId,
+          tokenizerId: tokenizerId || undefined,
           datasetId,
+          resumeCheckpointId: resumeCheckpointId || undefined,
           hyperparameters: {
             batchSize,
             learningRate,
@@ -71,6 +90,7 @@ export function TrainingStudio({
             weightDecay: 0.01,
             contextLength,
             gradientAccumulation: gradAccum,
+            gradientClip: gradClip,
             mixedPrecision,
             checkpointInterval: ckptInterval,
           },
@@ -99,20 +119,40 @@ export function TrainingStudio({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap lg:flex-nowrap items-start lg:items-center justify-between gap-4">
+        <div className="min-w-0">
           <h2 className="text-lg font-semibold text-[#E6ECF5]">Training Studio & Remote GPU Control Plane</h2>
-          <p className="text-xs text-[#8A99B0] mt-0.5">
+          <p className="text-xs text-[#8A99B0] mt-0.5 max-w-xl">
             Decoupled control plane. No simulated training curves or fake GPU telemetry — connect a real Google Colab or PyTorch worker.
           </p>
         </div>
-        <a
-          href="/api/artifacts/worker-script"
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-medium bg-[#19202D] border border-[#283447] text-[#E6ECF5] hover:bg-[#20293A] whitespace-nowrap"
-        >
-          <Download className="w-3.5 h-3.5 text-[#22D3EE]" aria-hidden="true" />
-          Download medico_worker.py
-        </a>
+        <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+          <a
+            href="/api/artifacts/colab-notebook"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-medium bg-[#122430] border border-[#1E4B5C] text-[#67E8F9] hover:bg-[#173040] whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            Colab .ipynb
+          </a>
+          <a
+            href="/api/artifacts/model-py"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-medium bg-[#19202D] border border-[#283447] text-[#CBD5E1] hover:bg-[#20293A] whitespace-nowrap"
+          >
+            model.py
+          </a>
+          <a
+            href="/api/artifacts/tokenizer-py"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-medium bg-[#19202D] border border-[#283447] text-[#CBD5E1] hover:bg-[#20293A] whitespace-nowrap"
+          >
+            tokenizer.py
+          </a>
+          <a
+            href="/api/artifacts/worker-script"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-medium bg-[#19202D] border border-[#283447] text-[#E6ECF5] hover:bg-[#20293A] whitespace-nowrap"
+          >
+            worker.py
+          </a>
+        </div>
       </div>
 
       {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
@@ -139,9 +179,11 @@ export function TrainingStudio({
                 </p>
               </div>
             </div>
-            <pre className="lg:col-span-7 p-3.5 rounded-md bg-[#0E131B] border border-[#1F2837] font-mono text-[11px] text-[#B8C4D6] overflow-x-auto">
+            <pre className="lg:col-span-7 p-3.5 rounded-md bg-[#0E131B] border border-[#1F2837] font-mono text-[11px] text-[#B8C4D6] whitespace-pre-wrap break-words leading-relaxed">
 {`pip install torch requests
-python medico_worker.py --url "${window.location.origin}" --name "Colab-T4-01" --provider colab`}
+python3 medico_worker.py \\
+  --url "${window.location.origin}" \\
+  --name "Colab-T4-01" --provider colab`}
             </pre>
           </div>
         ) : (
@@ -160,7 +202,12 @@ python medico_worker.py --url "${window.location.origin}" --name "Colab-T4-01" -
                 {workers.map((w) => (
                   <tr key={w.id}>
                     <td className="px-5 py-3 text-[#E6ECF5] font-medium">{w.name}</td>
-                    <td className="px-4 py-3 text-[#9AA8BE]">{w.provider} · {w.gpuModel}</td>
+                    <td className="px-4 py-3 text-[#9AA8BE]">
+                      {w.provider} · {w.gpuModel}{' '}
+                      <span className="font-mono text-[10px] text-[#67E8F9]">
+                        [{(w.deviceType ?? 'unknown').toUpperCase()}]
+                      </span>
+                    </td>
                     <td className="px-4 py-3 text-right font-mono tabular-nums text-[#CBD5E1]">
                       {w.vramUsedGb.toFixed(1)} / {w.vramTotalGb.toFixed(1)} GB
                     </td>
@@ -224,6 +271,16 @@ python medico_worker.py --url "${window.location.origin}" --name "Colab-T4-01" -
               </select>
             </div>
             <div>
+              <FieldLabel htmlFor="trn-tok">Saved BPE Tokenizer</FieldLabel>
+              <select id="trn-tok" value={tokenizerId} onChange={(e) => setTokenizerId(e.target.value)} className={selectClass}>
+                {tokenizers.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} v{t.version} ({t.vocabSize} vocab)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
               <FieldLabel htmlFor="trn-ds">Versioned Dataset</FieldLabel>
               <select id="trn-ds" value={datasetId} onChange={(e) => setDatasetId(e.target.value)} className={selectClass}>
                 {datasets.map((d) => (
@@ -233,6 +290,24 @@ python medico_worker.py --url "${window.location.origin}" --name "Colab-T4-01" -
                 ))}
               </select>
             </div>
+            {resumableCheckpoints.length > 0 && (
+              <div>
+                <FieldLabel htmlFor="trn-resume">Resume from Verified Checkpoint (Optional)</FieldLabel>
+                <select
+                  id="trn-resume"
+                  value={resumeCheckpointId}
+                  onChange={(e) => setResumeCheckpointId(e.target.value)}
+                  className={selectClass}
+                >
+                  <option value="">Start from scratch</option>
+                  {resumableCheckpoints.map(({ jobName, ckpt }) => (
+                    <option key={ckpt.id} value={ckpt.id}>
+                      {jobName} · step {ckpt.step} ({ckpt.sizeMb.toFixed(3)} MB)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="grid grid-cols-3 gap-3">
               <div>
                 <FieldLabel htmlFor="trn-bs">Batch Size</FieldLabel>
@@ -265,7 +340,16 @@ python medico_worker.py --url "${window.location.origin}" --name "Colab-T4-01" -
                 <input id="trn-ga" type="number" min={1} max={64} value={gradAccum} onChange={(e) => setGradAccum(Number(e.target.value) || 1)} className={`${inputClass} font-mono tabular-nums`} />
               </div>
             </div>
-            <input type="hidden" value={ckptInterval} onChange={() => setCkptInterval(10)} />
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <FieldLabel htmlFor="trn-clip">Gradient Clip</FieldLabel>
+                <input id="trn-clip" type="number" step="0.1" min={0} max={20} value={gradClip} onChange={(e) => setGradClip(Number(e.target.value))} className={`${inputClass} font-mono tabular-nums`} />
+              </div>
+              <div>
+                <FieldLabel htmlFor="trn-ci">Checkpoint Every (steps)</FieldLabel>
+                <input id="trn-ci" type="number" min={1} max={1000} value={ckptInterval} onChange={(e) => setCkptInterval(Number(e.target.value) || 10)} className={`${inputClass} font-mono tabular-nums`} />
+              </div>
+            </div>
 
             <PrimaryButton type="submit" disabled={busy || !architectureId || !datasetId} className="w-full">
               <Play className="w-3.5 h-3.5" aria-hidden="true" />
@@ -311,6 +395,8 @@ python medico_worker.py --url "${window.location.origin}" --name "Colab-T4-01" -
                         items={[
                           selectedJob.mode,
                           `step ${selectedJob.currentStep}/${selectedJob.totalSteps}`,
+                          `device: ${(selectedJob.actualDevice ?? 'pending').toUpperCase()}`,
+                          `tokens: ${selectedJob.tokensProcessed?.toLocaleString() ?? '0'}`,
                           `ckpts: ${selectedJob.checkpoints.length}`,
                         ]}
                       />
@@ -327,6 +413,37 @@ python medico_worker.py --url "${window.location.origin}" --name "Colab-T4-01" -
                         label={selectedJob.status.replace('_', ' ')}
                       />
                     </div>
+
+                    {(() => {
+                      const last = selectedJob.metrics[selectedJob.metrics.length - 1];
+                      if (!last) return null;
+                      return (
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                          <div className="p-2.5 rounded bg-[#0E131B] border border-[#1F2837]">
+                            <div className="text-[#8A99B0]">Train Loss</div>
+                            <div className="font-mono tabular-nums text-[#E6ECF5] mt-0.5">{last.trainLoss.toFixed(4)}</div>
+                          </div>
+                          <div className="p-2.5 rounded bg-[#0E131B] border border-[#1F2837]">
+                            <div className="text-[#8A99B0]">Val Loss</div>
+                            <div className="font-mono tabular-nums text-[#E6ECF5] mt-0.5">
+                              {last.valLoss !== null && last.valLoss !== undefined ? last.valLoss.toFixed(4) : 'unavailable'}
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded bg-[#0E131B] border border-[#1F2837]">
+                            <div className="text-[#8A99B0]">Perplexity</div>
+                            <div className="font-mono tabular-nums text-[#E6ECF5] mt-0.5">
+                              {last.perplexity !== null && last.perplexity !== undefined ? last.perplexity.toFixed(2) : 'unavailable'}
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded bg-[#0E131B] border border-[#1F2837]">
+                            <div className="text-[#8A99B0]">Throughput</div>
+                            <div className="font-mono tabular-nums text-[#22D3EE] mt-0.5">
+                              {last.throughputTokPerSec !== undefined ? `${last.throughputTokPerSec.toFixed(1)} tok/s` : '—'}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     <LossCurveChart points={selectedJob.metrics} height={210} />
 
@@ -347,6 +464,49 @@ python medico_worker.py --url "${window.location.origin}" --name "Colab-T4-01" -
           </div>
         </Panel>
       </div>
+
+      {jobs.length > 1 && (
+        <Panel>
+          <PanelHeader title="Experiment Comparison" subtitle="Side-by-side metrics from actual worker reports." />
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-[#0F141C] text-[#8A99B0] border-b border-[#1F2837]">
+                <tr>
+                  <th className="text-left px-5 py-2.5 font-medium">Experiment</th>
+                  <th className="text-left px-4 py-2.5 font-medium">Device</th>
+                  <th className="text-right px-4 py-2.5 font-medium">Steps</th>
+                  <th className="text-right px-4 py-2.5 font-medium">Train Loss</th>
+                  <th className="text-right px-4 py-2.5 font-medium">Val Loss</th>
+                  <th className="text-right px-4 py-2.5 font-medium">PPL</th>
+                  <th className="text-left px-5 py-2.5 font-medium">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1F2837]">
+                {jobs.map((j) => {
+                  const last = j.metrics[j.metrics.length - 1];
+                  return (
+                    <tr key={j.id} className="hover:bg-[#171E2B]">
+                      <td className="px-5 py-2.5 font-medium text-[#E6ECF5]">{j.experimentName}</td>
+                      <td className="px-4 py-2.5 font-mono text-[#9AA8BE]">{(j.actualDevice ?? '—').toUpperCase()}</td>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#CBD5E1]">{j.currentStep}/{j.totalSteps}</td>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#E6ECF5]">{last ? last.trainLoss.toFixed(4) : '—'}</td>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#E6ECF5]">
+                        {last && last.valLoss !== null && last.valLoss !== undefined ? last.valLoss.toFixed(4) : 'n/a'}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#E6ECF5]">
+                        {last && last.perplexity !== null && last.perplexity !== undefined ? last.perplexity.toFixed(2) : 'n/a'}
+                      </td>
+                      <td className="px-5 py-2.5">
+                        <StatusLabel tone={j.status === 'completed' ? 'nominal' : j.status === 'failed' ? 'error' : 'info'} label={j.status} />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      )}
     </div>
   );
 }

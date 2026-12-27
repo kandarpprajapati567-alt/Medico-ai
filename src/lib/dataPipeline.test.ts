@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import {
   cleanDedupeAndAnalyze,
   detectLanguageScript,
+  estimateDatasetTokens,
   parseRawInput,
+  recordToTrainingText,
   scanPhiPatterns,
   splitDatasetDeterministically,
+  validateDatasetForTraining,
 } from './dataPipeline';
+import { DEFAULT_MULTILINGUAL_CORPUS, trainBpeTokenizer } from './tokenizer';
 
 test('detects English, Hindi Devanagari, Gujarati, and mixed scripts', () => {
   assert.equal(detectLanguageScript('Blood pressure is normal today'), 'en');
@@ -46,4 +50,30 @@ test('parses JSONL, deduplicates, and produces leakage-free deterministic split'
   assert.deepEqual(splitA, splitB);
   assert.equal(splitA.leakageCount, 0);
   assert.equal(splitA.train.length + splitA.val.length + splitA.test.length, 5);
+});
+
+test('estimates dataset token counts and rejects empty/insufficient training datasets', () => {
+  const tok = trainBpeTokenizer(DEFAULT_MULTILINGUAL_CORPUS, 60);
+  const rows = [
+    { instruction: 'Explain fever', input: 'persistent fever for 4 days', output: 'Blood pressure 122/78 mmHg.' },
+    { instruction: 'Check HbA1c', input: '6.8%', output: 'Fasting blood glucose 128 mg/dL.' },
+  ];
+  assert.ok(recordToTrainingText(rows[0]).includes('Instruction: Explain fever'));
+  const stats = estimateDatasetTokens(rows, tok);
+  assert.equal(stats.rowCount, 2);
+  assert.ok(stats.totalTokens > 20);
+
+  const emptyCheck = validateDatasetForTraining([], [], 128, tok);
+  assert.equal(emptyCheck.ready, false);
+  assert.ok(emptyCheck.errors.some((e) => e.includes('empty')));
+
+  const tinyCheck = validateDatasetForTraining([{ text: 'hi' }], [], 128, tok, 32);
+  assert.equal(tinyCheck.ready, false);
+  assert.ok(tinyCheck.errors.some((e) => e.includes('Refusing to fabricate')));
+  assert.equal(tinyCheck.validationAvailable, false);
+
+  const okNoVal = validateDatasetForTraining(rows, [], 128, tok, 16);
+  assert.equal(okNoVal.ready, true);
+  assert.equal(okNoVal.validationAvailable, false);
+  assert.ok(okNoVal.warnings.some((w) => w.includes('Held-out validation')));
 });

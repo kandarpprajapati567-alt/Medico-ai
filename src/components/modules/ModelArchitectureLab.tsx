@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Code2, Download, Save } from 'lucide-react';
-import type { TransformerConfig } from '../../types/foundry';
+import type { AttentionMechanism, TokenizerSummary, TransformerConfig } from '../../types/foundry';
 import {
   estimateTransformer,
   formatParamCount,
@@ -41,9 +41,11 @@ const PIPELINE_STAGES = [
 
 export function ModelArchitectureLab({
   architectures,
+  savedTokenizers,
   onRefresh,
 }: {
   architectures: TransformerConfig[];
+  savedTokenizers: TokenizerSummary[];
   onRefresh: () => Promise<void>;
 }) {
   const [selectedPresetId, setSelectedPresetId] = useState(architectures[0]?.id ?? '');
@@ -77,9 +79,12 @@ export function ModelArchitectureLab({
   const [error, setError] = useState<string | null>(null);
 
   // Live multilingual tokenizer sandbox
+  const [tokName, setTokName] = useState('MEDICO-BPE-Custom');
+  const [tokVersion, setTokVersion] = useState('1.0.0');
   const [corpus, setCorpus] = useState(DEFAULT_MULTILINGUAL_CORPUS);
   const [mergeSteps, setMergeSteps] = useState(80);
   const [probeText, setProbeText] = useState('Patient has fever · रोगी को बुखार है · દર્દીને તાવ છે');
+  const [savingTok, setSavingTok] = useState(false);
 
   const estimates = useMemo(() => estimateTransformer(cfg), [cfg]);
   const pytorchCode = useMemo(() => generatePyTorchModelCode(cfg), [cfg]);
@@ -116,6 +121,7 @@ export function ModelArchitectureLab({
           normalization: cfg.normalization,
           positionalEncoding: cfg.positionalEncoding,
           activation: cfg.activation,
+          attentionMechanism: cfg.attentionMechanism ?? 'causal_sdpa',
           tieEmbeddings: cfg.tieEmbeddings,
           dropout: cfg.dropout,
           notes: cfg.notes,
@@ -127,6 +133,32 @@ export function ModelArchitectureLab({
       setError(err instanceof Error ? err.message : 'Failed to save architecture.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveTokenizer = async () => {
+    setSavingTok(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const saved = await apiFetch<TokenizerSummary>('/api/tokenizers', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: tokName.trim() || 'MEDICO-BPE-Custom',
+          version: tokVersion.trim() || '1.0.0',
+          corpus,
+          targetMerges: mergeSteps,
+          languages: ['en', 'hi', 'gu'],
+        }),
+      });
+      await onRefresh();
+      setNotice(
+        `Saved BPE tokenizer "${saved.name}" v${saved.version} (${saved.vocabSize} vocab, ${saved.mergeCount} merges) to server.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save tokenizer.');
+    } finally {
+      setSavingTok(false);
     }
   };
 
@@ -227,7 +259,10 @@ export function ModelArchitectureLab({
               title="Configuration Editor"
               subtitle="Load a saved blueprint or modify dimensions to evaluate hardware fit."
               action={
-                <PrimaryButton onClick={handleSaveVersion} disabled={saving || !estimates.isValidHeadDivisibility}>
+                <PrimaryButton
+                  onClick={handleSaveVersion}
+                  disabled={saving || estimates.validationErrors.length > 0}
+                >
                   <Save className="w-3.5 h-3.5" aria-hidden="true" />
                   {saving ? 'Saving...' : 'Save Version'}
                 </PrimaryButton>
@@ -339,8 +374,22 @@ export function ModelArchitectureLab({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-6 pt-1 text-xs text-[#CBD5E1]">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 items-end">
+                <div>
+                  <FieldLabel htmlFor="arch-attn">Attention Mechanism</FieldLabel>
+                  <select
+                    id="arch-attn"
+                    value={cfg.attentionMechanism ?? 'causal_sdpa'}
+                    onChange={(e) =>
+                      setCfg({ ...cfg, attentionMechanism: e.target.value as AttentionMechanism })
+                    }
+                    className={selectClass}
+                  >
+                    <option value="causal_sdpa">Causal SDPA (PyTorch Flash/Mem-Eff)</option>
+                    <option value="manual_causal">Manual Causal Mask (Explicit Softmax)</option>
+                  </select>
+                </div>
+                <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-[#CBD5E1] pb-2">
                   <input
                     type="checkbox"
                     checked={cfg.tieEmbeddings}
@@ -404,6 +453,17 @@ export function ModelArchitectureLab({
                 </div>
               </div>
 
+              {estimates.validationErrors.length > 0 && (
+                <div className="space-y-1.5 pt-2 border-t border-[#1F2837]">
+                  <StatusLabel tone="error" label={`${estimates.validationErrors.length} incompatible config error(s)`} />
+                  {estimates.validationErrors.map((err) => (
+                    <div key={err} className="text-[11px] text-[#FCA5A5] leading-relaxed">
+                      • {err}
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {estimates.warnings.length > 0 ? (
                 <div className="space-y-2 pt-2 border-t border-[#1F2837]">
                   {estimates.warnings.map((w) => (
@@ -412,9 +472,9 @@ export function ModelArchitectureLab({
                     </div>
                   ))}
                 </div>
-              ) : (
+              ) : estimates.validationErrors.length === 0 ? (
                 <StatusLabel tone="nominal" label="Dimensions valid · fits single T4 budget" />
-              )}
+              ) : null}
             </div>
           </Panel>
         </div>
@@ -423,8 +483,27 @@ export function ModelArchitectureLab({
       {tab === 'tokenizer' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <Panel className="lg:col-span-5">
-            <PanelHeader title="Multilingual BPE Corpus" subtitle="Trains a real BPE merge table in-browser across EN/HI/GU." />
+            <PanelHeader
+              title="Multilingual BPE Corpus"
+              subtitle="Trains a real BPE merge table in-browser across EN/HI/GU."
+              action={
+                <PrimaryButton onClick={handleSaveTokenizer} disabled={savingTok || corpus.trim().length < 20}>
+                  <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                  {savingTok ? 'Saving...' : 'Save Tokenizer'}
+                </PrimaryButton>
+              }
+            />
             <div className="p-5 space-y-4">
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2">
+                  <FieldLabel htmlFor="tok-name">Tokenizer Name</FieldLabel>
+                  <input id="tok-name" value={tokName} onChange={(e) => setTokName(e.target.value)} className={inputClass} />
+                </div>
+                <div>
+                  <FieldLabel htmlFor="tok-ver">Version</FieldLabel>
+                  <input id="tok-ver" value={tokVersion} onChange={(e) => setTokVersion(e.target.value)} className={`${inputClass} font-mono`} />
+                </div>
+              </div>
               <div>
                 <FieldLabel htmlFor="tok-merges" hint={`${mergeSteps} merges`}>
                   Target Merge Operations
@@ -443,13 +522,31 @@ export function ModelArchitectureLab({
                 <FieldLabel htmlFor="tok-corpus">Training Corpus</FieldLabel>
                 <textarea
                   id="tok-corpus"
-                  rows={9}
+                  rows={8}
                   value={corpus}
                   onChange={(e) => setCorpus(e.target.value)}
                   className={`${inputClass} font-mono text-[11px] leading-relaxed`}
                 />
               </div>
-              <MetaRow items={[`vocab: ${tokenizer.vocab.length}`, `merges: ${tokenizer.merges.length}`]} />
+              <MetaRow items={[`vocab: ${tokenizer.vocab.length}`, `merges: ${tokenizer.merges.length}`, `saved: ${savedTokenizers.length}`]} />
+              {savedTokenizers.length > 0 && (
+                <div className="pt-3 border-t border-[#1F2837] space-y-2">
+                  <div className="text-[11px] font-semibold text-[#CBD5E1]">Saved Tokenizers (Shared with PyTorch Worker)</div>
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                    {savedTokenizers.map((t) => (
+                      <div key={t.id} className="flex items-center justify-between gap-2 text-[11px] p-2 rounded bg-[#0E131B] border border-[#1F2837]">
+                        <div className="min-w-0 truncate">
+                          <span className="text-[#E6ECF5] font-medium">{t.name}</span>{' '}
+                          <span className="font-mono text-[#6F8099]">v{t.version} · {t.vocabSize}v / {t.mergeCount}m</span>
+                        </div>
+                        <a href={`/api/tokenizers/${t.id}/download`} className="text-[#22D3EE] hover:underline shrink-0">
+                          JSON
+                        </a>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </Panel>
 

@@ -13,6 +13,10 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
+  app.use(
+    '/api/training/jobs/:id/checkpoint/upload',
+    express.raw({ type: 'application/octet-stream', limit: '250mb' })
+  );
 
   // Mount Foundry Control Plane & Medical Engine APIs
   app.use('/api', foundryRoutes);

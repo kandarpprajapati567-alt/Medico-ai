@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   ShieldCheck,
   Stethoscope,
+  Terminal,
   Workflow,
   X,
 } from 'lucide-react';
@@ -36,6 +37,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { id: 'model-architecture', label: 'Model Architecture', icon: GitBranch },
       { id: 'training-studio', label: 'Training Studio', icon: Cpu },
       { id: 'model-registry', label: 'Model Registry', icon: Box },
+      { id: 'inference-studio', label: 'Inference Studio', icon: Terminal },
     ],
   },
   {

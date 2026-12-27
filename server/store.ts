@@ -9,10 +9,12 @@ import type {
   EvaluationRun,
   FoundryAgent,
   GpuWorker,
+  InferenceRequest,
   KnowledgeChunk,
   MedicalDataset,
   ModelRegistryEntry,
   OrchestrationTask,
+  SavedTokenizer,
   SecuritySettings,
   TrainingJob,
   TransformerConfig,
@@ -20,6 +22,7 @@ import type {
 import { SEED_KNOWLEDGE_CHUNKS } from '../src/lib/ragEngine';
 import { cleanDedupeAndAnalyze, computeSimpleChecksum, splitDatasetDeterministically } from '../src/lib/dataPipeline';
 import { estimateTransformer } from '../src/lib/architecture';
+import { DEFAULT_MULTILINGUAL_CORPUS, trainBpeTokenizer } from '../src/lib/tokenizer';
 
 export interface StoredApiKey extends ApiKeyRecord {
   hashedKey: string;
@@ -43,9 +46,11 @@ export interface FoundryStoreData {
   approvals: ApprovalRequest[];
   datasets: MedicalDataset[];
   architectures: TransformerConfig[];
+  tokenizers: SavedTokenizer[];
   workers: GpuWorker[];
   trainingJobs: TrainingJob[];
   models: ModelRegistryEntry[];
+  inferenceRequests: InferenceRequest[];
   evaluations: EvaluationRun[];
   knowledgeChunks: KnowledgeChunk[];
   apiKeys: StoredApiKey[];
@@ -473,21 +478,41 @@ function createInitialDatasets(): MedicalDataset[] {
   ];
 }
 
+function createInitialTokenizer(): SavedTokenizer {
+  const trained = trainBpeTokenizer(DEFAULT_MULTILINGUAL_CORPUS, 120, 'MEDICO-LM Multilingual BPE (EN/HI/GU)');
+  return {
+    id: 'tok-medico-bpe-seed',
+    name: trained.name,
+    version: '1.0.0',
+    specialTokens: trained.specialTokens,
+    vocab: trained.vocab,
+    tokenToId: trained.tokenToId,
+    merges: trained.merges,
+    trainedOnChars: trained.trainedOnChars,
+    languages: ['en', 'hi', 'gu'],
+    corpusChecksum: computeSimpleChecksum(DEFAULT_MULTILINGUAL_CORPUS),
+    createdAt: '2026-12-01T10:00:00Z',
+  };
+}
+
 function createInitialStore(): FoundryStoreData {
   const architectures = createInitialArchitectures();
+  const seedTokenizer = createInitialTokenizer();
   const nanoEst = estimateTransformer(architectures[0]);
   const encEst = estimateTransformer(architectures[1]);
   const clinEst = estimateTransformer(architectures[2]);
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     agents: createInitialAgents(),
     tasks: [],
     approvals: [],
     datasets: createInitialDatasets(),
     architectures,
+    tokenizers: [seedTokenizer],
     workers: [], // HONEST: 0 fake GPUs connected at boot
     trainingJobs: [], // HONEST: 0 fake training runs or simulated loss curves
+    inferenceRequests: [],
     models: [
       {
         id: 'mdl-medico-lm-nano-bp',
@@ -655,7 +680,16 @@ export function getStore(): FoundryStoreData {
   if (fs.existsSync(STORE_PATH)) {
     try {
       const raw = fs.readFileSync(STORE_PATH, 'utf-8');
-      cachedStore = JSON.parse(raw) as FoundryStoreData;
+      const parsed = JSON.parse(raw) as FoundryStoreData;
+      // Backward-compatible hydration for v1 stores missing tokenizers/inferenceRequests
+      if (!Array.isArray(parsed.tokenizers) || parsed.tokenizers.length === 0) {
+        parsed.tokenizers = [createInitialTokenizer()];
+      }
+      if (!Array.isArray(parsed.inferenceRequests)) {
+        parsed.inferenceRequests = [];
+      }
+      parsed.schemaVersion = 2;
+      cachedStore = parsed;
       return cachedStore;
     } catch {
       // Back up corrupt store rather than silently overwriting silently

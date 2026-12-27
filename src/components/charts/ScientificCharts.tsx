@@ -29,7 +29,7 @@ export function LossCurveChart({
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
 
-  const losses = points.flatMap((p) => (p.valLoss !== undefined ? [p.trainLoss, p.valLoss] : [p.trainLoss]));
+  const losses = points.flatMap((p) => (p.valLoss != null ? [p.trainLoss, p.valLoss] : [p.trainLoss]));
   const minLoss = Math.max(0, Math.min(...losses) * 0.92);
   const maxLoss = Math.max(minLoss + 0.1, Math.max(...losses) * 1.05);
   const minStep = points[0].step;
@@ -42,7 +42,7 @@ export function LossCurveChart({
     .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${xOf(p.step).toFixed(1)} ${yOf(p.trainLoss).toFixed(1)}`)
     .join(' ');
 
-  const valPoints = points.filter((p) => p.valLoss !== undefined);
+  const valPoints = points.filter((p) => p.valLoss != null);
   const valPath = valPoints
     .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${xOf(p.step).toFixed(1)} ${yOf(p.valLoss!).toFixed(1)}`)
     .join(' ');
@@ -125,7 +125,7 @@ export function LossCurveChart({
       {activePoint && (
         <div className="absolute top-2 right-4 px-2.5 py-1.5 rounded bg-[#0B0E14]/95 border border-[#2C394E] font-mono text-[11px] tabular-nums text-[#E6ECF5] pointer-events-none">
           step {activePoint.step} · train {activePoint.trainLoss.toFixed(4)}
-          {activePoint.valLoss !== undefined ? ` · val ${activePoint.valLoss.toFixed(4)}` : ''}
+          {activePoint.valLoss != null ? ` · val ${activePoint.valLoss.toFixed(4)}` : ' · val n/a'}
         </div>
       )}
     </div>

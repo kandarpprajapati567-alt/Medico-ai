@@ -17,6 +17,7 @@ import { DataLab } from './components/modules/DataLab';
 import { ModelArchitectureLab } from './components/modules/ModelArchitectureLab';
 import { TrainingStudio } from './components/modules/TrainingStudio';
 import { ModelRegistry } from './components/modules/ModelRegistry';
+import { InferenceStudio } from './components/modules/InferenceStudio';
 import { MedicalEngines } from './components/modules/MedicalEngines';
 import { ExperimentLab } from './components/modules/ExperimentLab';
 import { WorkflowSimulator } from './components/modules/WorkflowSimulator';
@@ -73,8 +74,10 @@ export default function App() {
         'approval_updated',
         'dataset_updated',
         'architecture_updated',
+        'tokenizer_updated',
         'worker_updated',
         'training_updated',
+        'inference_updated',
         'evaluation_updated',
         'deployment_updated',
         'security_updated',
@@ -194,17 +197,23 @@ export default function App() {
                 />
               )}
               {activeModule === 'data-lab' && (
-                <DataLab datasets={snapshot.datasets} onRefresh={fetchSnapshot} />
+                <DataLab
+                  datasets={snapshot.datasets}
+                  tokenizers={snapshot.tokenizers}
+                  onRefresh={fetchSnapshot}
+                />
               )}
               {activeModule === 'model-architecture' && (
                 <ModelArchitectureLab
                   architectures={snapshot.architectures}
+                  savedTokenizers={snapshot.tokenizers}
                   onRefresh={fetchSnapshot}
                 />
               )}
               {activeModule === 'training-studio' && (
                 <TrainingStudio
                   architectures={snapshot.architectures}
+                  tokenizers={snapshot.tokenizers}
                   datasets={snapshot.datasets}
                   workers={snapshot.workers}
                   jobs={snapshot.trainingJobs}
@@ -212,7 +221,20 @@ export default function App() {
                 />
               )}
               {activeModule === 'model-registry' && (
-                <ModelRegistry models={snapshot.models} evaluations={snapshot.evaluations} />
+                <ModelRegistry
+                  models={snapshot.models}
+                  evaluations={snapshot.evaluations}
+                  onNavigate={setActiveModule}
+                />
+              )}
+              {activeModule === 'inference-studio' && (
+                <InferenceStudio
+                  models={snapshot.models}
+                  workers={snapshot.workers}
+                  requests={snapshot.inferenceRequests}
+                  onRefresh={fetchSnapshot}
+                  onNavigate={setActiveModule}
+                />
               )}
               {activeModule === 'medical-engines' && <MedicalEngines />}
               {activeModule === 'experiment-lab' && (

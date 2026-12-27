@@ -26,12 +26,63 @@ import {
   computeSimpleChecksum,
   parseRawInput,
   splitDatasetDeterministically,
+  validateDatasetForTraining,
 } from '../../src/lib/dataPipeline';
-import { estimateTransformer, generateConfigJson, generatePyTorchModelCode } from '../../src/lib/architecture';
+import {
+  estimateTransformer,
+  generateConfigJson,
+  generatePyTorchModelCode,
+  serializeArchitectureForWorker,
+  validateTransformerConfig,
+} from '../../src/lib/architecture';
+import {
+  encodeWithTokenizer,
+  serializeTokenizer,
+  trainBpeTokenizer,
+  type TrainedTokenizer,
+} from '../../src/lib/tokenizer';
+import {
+  readCheckpointManifest,
+  readCheckpointWeightsPath,
+  saveCheckpointArtifact,
+} from '../artifacts';
 import { runDeterministicDrugCheck } from '../../src/lib/drugSafety';
 import { searchKnowledgeChunks } from '../../src/lib/ragEngine';
 import { evaluateModelResponse } from '../../src/lib/evalValidators';
-import type { DashboardSnapshot, TransformerConfig } from '../../src/types/foundry';
+import type {
+  DashboardSnapshot,
+  SavedTokenizer,
+  TokenizerSummary,
+  TransformerConfig,
+} from '../../src/types/foundry';
+
+function summarizeTokenizer(t: SavedTokenizer): TokenizerSummary {
+  return {
+    id: t.id,
+    name: t.name,
+    version: t.version,
+    vocabSize: t.vocab.length,
+    mergeCount: t.merges.length,
+    specialTokens: t.specialTokens,
+    trainedOnChars: t.trainedOnChars,
+    languages: t.languages,
+    corpusChecksum: t.corpusChecksum,
+    createdAt: t.createdAt,
+  };
+}
+
+function toTrainedTokenizer(t: SavedTokenizer): TrainedTokenizer {
+  return {
+    id: t.id,
+    name: t.name,
+    specialTokens: t.specialTokens,
+    vocab: t.vocab,
+    tokenToId: t.tokenToId,
+    merges: t.merges,
+    trainedOnChars: t.trainedOnChars,
+    createdAt: t.createdAt,
+  };
+}
 
 const router = Router();
 
@@ -97,8 +148,10 @@ function buildSnapshot(): DashboardSnapshot {
     workers,
     trainingJobs: s.trainingJobs,
     architectures: s.architectures,
+    tokenizers: (s.tokenizers ?? []).map(summarizeTokenizer),
     datasets: s.datasets.map(({ records: _r, splits: _s, ...meta }) => meta),
     models: s.models,
+    inferenceRequests: s.inferenceRequests ?? [],
     evaluations: s.evaluations,
     deployments: s.deployments,
     recentAudit: s.auditLogs.slice(0, 80),
@@ -507,10 +560,143 @@ router.get('/datasets/:id/export', (req, res) => {
   }
   const rows =
     split === 'train' ? ds.splits.train : split === 'val' ? ds.splits.val : split === 'test' ? ds.splits.test : ds.records;
+  const format = String(req.query.format || 'jsonl');
+  if (format === 'json') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.json({ datasetId: ds.id, version: ds.currentVersion, split, rows });
+    return;
+  }
   const jsonl = rows.map((r) => JSON.stringify(r)).join('\n');
   res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${ds.id}-${split}.jsonl"`);
   res.send(jsonl);
+});
+
+router.post('/datasets/:id/stats', (req, res) => {
+  try {
+    const body = z
+      .object({
+        tokenizerId: z.string().min(1),
+        contextLength: z.number().int().min(16).max(131072).default(256),
+        minTrainTokens: z.number().int().min(4).max(10000).default(32),
+      })
+      .parse(req.body);
+
+    const store = getStore();
+    const ds = store.datasets.find((d) => d.id === req.params.id);
+    if (!ds) {
+      res.status(404).json({ error: 'Dataset not found.' });
+      return;
+    }
+    const tok = store.tokenizers.find((t) => t.id === body.tokenizerId);
+    if (!tok) {
+      res.status(404).json({ error: 'Tokenizer not found.' });
+      return;
+    }
+    const report = validateDatasetForTraining(
+      ds.splits.train,
+      ds.splits.val,
+      body.contextLength,
+      toTrainedTokenizer(tok),
+      body.minTrainTokens
+    );
+    res.json({
+      datasetId: ds.id,
+      tokenizerId: tok.id,
+      tokenizerName: tok.name,
+      contextLength: body.contextLength,
+      ...report,
+    });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Saved BPE Tokenizers (exact parity with worker/medico_tokenizer.py)
+// ---------------------------------------------------------------------------
+router.get('/tokenizers', (_req, res) => {
+  res.json({ tokenizers: getStore().tokenizers.map(summarizeTokenizer) });
+});
+
+router.get('/tokenizers/:id', (req, res) => {
+  const tok = getStore().tokenizers.find((t) => t.id === req.params.id);
+  if (!tok) {
+    res.status(404).json({ error: 'Tokenizer not found.' });
+    return;
+  }
+  res.json(tok);
+});
+
+router.get('/tokenizers/:id/download', (req, res) => {
+  const tok = getStore().tokenizers.find((t) => t.id === req.params.id);
+  if (!tok) {
+    res.status(404).json({ error: 'Tokenizer not found.' });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${tok.id}.json"`);
+  res.send(serializeTokenizer(toTrainedTokenizer(tok)));
+});
+
+router.post('/tokenizers', (req, res) => {
+  try {
+    const body = z
+      .object({
+        name: z.string().min(2).max(100),
+        version: z.string().min(1).max(24).default('1.0.0'),
+        corpus: z.string().min(20).max(200_000),
+        targetMerges: z.number().int().min(1).max(400).default(120),
+        languages: z.array(z.string().min(2).max(10)).optional().default(['en', 'hi']),
+      })
+      .parse(req.body);
+
+    const trained = trainBpeTokenizer(body.corpus, body.targetMerges, body.name);
+    const saved: SavedTokenizer = {
+      id: `tok-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: body.name,
+      version: body.version,
+      specialTokens: trained.specialTokens,
+      vocab: trained.vocab,
+      tokenToId: trained.tokenToId,
+      merges: trained.merges,
+      trainedOnChars: trained.trainedOnChars,
+      languages: body.languages,
+      corpusChecksum: computeSimpleChecksum(body.corpus),
+      createdAt: new Date().toISOString(),
+    };
+
+    mutateStore((draft) => {
+      draft.tokenizers.unshift(saved);
+      appendAuditLog(
+        draft,
+        'operator',
+        'researcher',
+        'TOKENIZER_SAVED',
+        saved.id,
+        `${saved.name} v${saved.version} (${saved.vocab.length} vocab, ${saved.merges.length} merges)`,
+        'info'
+      );
+    }, 'tokenizer_updated');
+
+    res.status(201).json(summarizeTokenizer(saved));
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+router.post('/tokenizers/:id/encode', (req, res) => {
+  try {
+    const body = z.object({ text: z.string().max(20_000) }).parse(req.body);
+    const tok = getStore().tokenizers.find((t) => t.id === req.params.id);
+    if (!tok) {
+      res.status(404).json({ error: 'Tokenizer not found.' });
+      return;
+    }
+    res.json(encodeWithTokenizer(body.text, toTrainedTokenizer(tok)));
+  } catch (err) {
+    handleRouteError(res, err);
+  }
 });
 
 // Live PubMed E-Utilities open biomedical literature discovery connector (allowlisted fixed host)
@@ -593,6 +779,7 @@ router.post('/architectures', (req, res) => {
         normalization: z.enum(['RMSNorm', 'LayerNorm']),
         positionalEncoding: z.enum(['RoPE', 'Learned', 'ALiBi', 'Sinusoidal']),
         activation: z.enum(['SwiGLU', 'GELU', 'SiLU']),
+        attentionMechanism: z.enum(['causal_sdpa', 'manual_causal']).optional().default('causal_sdpa'),
         tieEmbeddings: z.boolean(),
         dropout: z.number().min(0).max(0.5),
         notes: z.string().max(1000).optional().default(''),
@@ -607,6 +794,10 @@ router.post('/architectures', (req, res) => {
       updatedAt: now,
     };
     const est = estimateTransformer(arch);
+    if (est.validationErrors.length > 0) {
+      res.status(400).json({ error: est.validationErrors.join(' '), validationErrors: est.validationErrors });
+      return;
+    }
 
     mutateStore((draft) => {
       draft.architectures.unshift(arch);
@@ -672,6 +863,7 @@ router.post('/workers/register', (req, res) => {
         name: z.string().min(2).max(100),
         provider: z.enum(['colab', 'remote_pytorch', 'cloud_gpu', 'local']),
         gpuModel: z.string().min(2).max(100),
+        deviceType: z.enum(['cuda', 'mps', 'cpu', 'unknown']).optional(),
         vramTotalGb: z.number().min(0).max(2048),
         pythonVersion: z.string().max(40).optional(),
         torchVersion: z.string().max(40).optional(),
@@ -680,9 +872,17 @@ router.post('/workers/register', (req, res) => {
       .parse(req.body);
 
     const id = `wrk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const inferredDevice =
+      body.deviceType ??
+      (body.cudaVersion && body.cudaVersion !== 'none' && body.cudaVersion !== 'mps'
+        ? 'cuda'
+        : body.cudaVersion === 'mps'
+          ? 'mps'
+          : 'cpu');
     const worker = {
       id,
       ...body,
+      deviceType: inferredDevice,
       vramUsedGb: 0,
       gpuUtilizationPct: 0,
       status: 'online' as const,
@@ -690,7 +890,15 @@ router.post('/workers/register', (req, res) => {
     };
     mutateStore((draft) => {
       draft.workers.push(worker);
-      appendAuditLog(draft, worker.name, 'worker', 'GPU_WORKER_REGISTERED', id, `${body.gpuModel} (${body.vramTotalGb} GB)`, 'info');
+      appendAuditLog(
+        draft,
+        worker.name,
+        'worker',
+        'GPU_WORKER_REGISTERED',
+        id,
+        `${body.gpuModel} [${inferredDevice.toUpperCase()}] (${body.vramTotalGb} GB)`,
+        'info'
+      );
     }, 'worker_updated');
     res.status(201).json(worker);
   } catch (err) {
@@ -759,7 +967,35 @@ router.get('/workers/:id/next-job', (req, res) => {
     return next;
   }, 'training_updated');
 
-  res.json({ job });
+  if (!job) {
+    res.json({ job: null });
+    return;
+  }
+
+  // Attach full architectureConfig, saved BPE tokenizer, and optional resume checkpoint URL
+  const store = getStore();
+  const arch = store.architectures.find((a) => a.id === job.architectureId);
+  const tok =
+    (job.tokenizerId ? store.tokenizers.find((t) => t.id === job.tokenizerId) : undefined) ??
+    store.tokenizers[0];
+  let resumeCheckpointUrl: string | undefined;
+  if (job.resumeCheckpointId) {
+    const resumeCkpt = store.trainingJobs
+      .flatMap((j) => j.checkpoints)
+      .find((c) => c.id === job.resumeCheckpointId && c.hasWeightsArtifact && c.checksumVerifiedByServer);
+    if (resumeCkpt) {
+      resumeCheckpointUrl = `/api/artifacts/checkpoints/${resumeCkpt.id}`;
+    }
+  }
+
+  res.json({
+    job: {
+      ...job,
+      architectureConfig: arch ? serializeArchitectureForWorker(arch) : undefined,
+      tokenizer: tok ?? undefined,
+      resumeCheckpointUrl,
+    },
+  });
 });
 
 router.post('/training/jobs', (req, res) => {
@@ -769,7 +1005,9 @@ router.post('/training/jobs', (req, res) => {
         experimentName: z.string().min(2).max(120),
         mode: z.enum(['pretrain_scratch', 'sft', 'lora', 'qlora', 'domain_adaptation', 'task_specific', 'eval_benchmark']),
         architectureId: z.string().min(2),
+        tokenizerId: z.string().min(1).optional(),
         datasetId: z.string().min(2),
+        resumeCheckpointId: z.string().optional(),
         workerId: z.string().optional(),
         hyperparameters: z.object({
           batchSize: z.number().int().min(1).max(256),
@@ -777,8 +1015,9 @@ router.post('/training/jobs', (req, res) => {
           epochs: z.number().int().min(1).max(200),
           optimizer: z.enum(['AdamW', 'SGD', 'Adafactor', 'Lion']),
           weightDecay: z.number().min(0).max(1),
-          contextLength: z.number().int().min(64).max(131072),
+          contextLength: z.number().int().min(16).max(131072),
           gradientAccumulation: z.number().int().min(1).max(128),
+          gradientClip: z.number().min(0).max(20).optional().default(1.0),
           mixedPrecision: z.enum(['fp32', 'fp16', 'bf16']),
           checkpointInterval: z.number().int().min(1).max(10000),
           loraRank: z.number().int().min(2).max(256).optional(),
@@ -790,12 +1029,24 @@ router.post('/training/jobs', (req, res) => {
     const store = getStore();
     const arch = store.architectures.find((a) => a.id === body.architectureId);
     const ds = store.datasets.find((d) => d.id === body.datasetId);
+    const tok =
+      (body.tokenizerId ? store.tokenizers.find((t) => t.id === body.tokenizerId) : undefined) ??
+      store.tokenizers[0];
     if (!arch) {
       res.status(404).json({ error: 'Selected architecture not found.' });
       return;
     }
+    const archErrors = validateTransformerConfig(arch);
+    if (archErrors.length > 0) {
+      res.status(400).json({ error: `Invalid architecture config: ${archErrors.join(' ')}` });
+      return;
+    }
     if (!ds) {
       res.status(404).json({ error: 'Selected dataset not found.' });
+      return;
+    }
+    if (!tok) {
+      res.status(400).json({ error: 'No saved BPE tokenizer available. Save a tokenizer in Model Architecture Lab first.' });
       return;
     }
     if (
@@ -807,6 +1058,29 @@ router.post('/training/jobs', (req, res) => {
         error: 'Training blocked: dataset contains patient data without verified consent, de-identification, and legal review.',
       });
       return;
+    }
+
+    // Validate dataset sufficiency with the real BPE tokenizer (no fallback fabrication)
+    const readiness = validateDatasetForTraining(
+      ds.splits.train,
+      ds.splits.val,
+      body.hyperparameters.contextLength,
+      toTrainedTokenizer(tok),
+      16
+    );
+    if (!readiness.ready) {
+      res.status(400).json({ error: readiness.errors.join(' '), readiness });
+      return;
+    }
+
+    if (body.resumeCheckpointId) {
+      const exists = store.trainingJobs
+        .flatMap((j) => j.checkpoints)
+        .find((c) => c.id === body.resumeCheckpointId && c.hasWeightsArtifact && c.checksumVerifiedByServer);
+      if (!exists) {
+        res.status(400).json({ error: 'Selected resume checkpoint has no server-verified weights artifact.' });
+        return;
+      }
     }
 
     const totalSteps = Math.max(
@@ -824,14 +1098,21 @@ router.post('/training/jobs', (req, res) => {
       mode: body.mode,
       architectureId: arch.id,
       architectureVersion: arch.version,
+      tokenizerId: tok.id,
+      tokenizerVersion: `${tok.name} v${tok.version}`,
       datasetId: ds.id,
       datasetVersion: ds.currentVersion,
+      resumeCheckpointId: body.resumeCheckpointId || undefined,
       workerId: body.workerId || undefined,
       hyperparameters: body.hyperparameters,
       status: requiresApproval ? ('pending_approval' as const) : ('queued' as const),
       progressPct: 0,
       currentStep: 0,
       totalSteps,
+      validationAvailable: readiness.validationAvailable,
+      validationNote: readiness.validationAvailable
+        ? `Independent held-out val split (${readiness.valTokens.totalTokens} tokens).`
+        : 'Held-out validation split unavailable; val_loss will remain null.',
       metrics: [], // HONEST: No simulated loss curves
       checkpoints: [],
       logs: [
@@ -839,8 +1120,8 @@ router.post('/training/jobs', (req, res) => {
           timestamp: now,
           level: 'info' as const,
           message: requiresApproval
-            ? 'Job submitted and awaiting human approval before entering remote GPU worker queue.'
-            : 'Job queued. Waiting for a connected remote PyTorch/Colab GPU worker to pull.',
+            ? `Job submitted (${readiness.trainTokens.totalTokens} train tokens, tok=${tok.id}) awaiting human approval.`
+            : `Job queued (${readiness.trainTokens.totalTokens} train tokens, tok=${tok.id}). Waiting for PyTorch worker.`,
         },
       ],
       createdAt: now,
@@ -873,6 +1154,44 @@ router.post('/training/jobs', (req, res) => {
 });
 
 // Real metric/checkpoint telemetry reported strictly by external GPU worker
+router.get('/training/jobs/:id/status', (req, res) => {
+  const job = getStore().trainingJobs.find((j) => j.id === req.params.id);
+  if (!job) {
+    res.status(404).json({ error: 'Job not found.' });
+    return;
+  }
+  res.json({ id: job.id, status: job.status, currentStep: job.currentStep, totalSteps: job.totalSteps });
+});
+
+router.post('/training/jobs/:id/fail', (req, res) => {
+  const msg =
+    typeof req.body?.errorMessage === 'string' && req.body.errorMessage.trim()
+      ? req.body.errorMessage.trim().slice(0, 1000)
+      : 'Worker reported training failure.';
+  const updated = mutateStore((draft) => {
+    const job = draft.trainingJobs.find((j) => j.id === req.params.id);
+    if (!job) return null;
+    job.status = 'failed';
+    job.errorMessage = msg;
+    job.updatedAt = new Date().toISOString();
+    job.logs.push({ timestamp: job.updatedAt, level: 'error', message: msg });
+    if (job.workerId) {
+      const w = draft.workers.find((x) => x.id === job.workerId);
+      if (w) {
+        w.status = 'online';
+        w.currentJobId = undefined;
+      }
+    }
+    appendErrorLog(draft, `Worker:${job.id}`, msg);
+    return job;
+  }, 'training_updated');
+  if (!updated) {
+    res.status(404).json({ error: 'Job not found.' });
+    return;
+  }
+  res.json(updated);
+});
+
 router.post('/training/jobs/:id/metrics', (req, res) => {
   try {
     const body = z
@@ -880,10 +1199,16 @@ router.post('/training/jobs/:id/metrics', (req, res) => {
         step: z.number().int().min(1),
         epoch: z.number().min(0),
         trainLoss: z.number().finite(),
-        valLoss: z.number().finite().optional(),
+        valLoss: z.number().finite().nullable().optional(),
+        perplexity: z.number().finite().nullable().optional(),
         learningRate: z.number().finite(),
         gpuUtilPct: z.number().min(0).max(100).optional(),
         vramUsedGb: z.number().min(0).max(2048).optional(),
+        tokensProcessed: z.number().int().min(0).optional(),
+        throughputTokPerSec: z.number().min(0).optional(),
+        durationSec: z.number().min(0).optional(),
+        actualDevice: z.string().max(40).optional(),
+        validationAvailable: z.boolean().optional(),
         logMessage: z.string().max(400).optional(),
       })
       .parse(req.body);
@@ -891,17 +1216,27 @@ router.post('/training/jobs/:id/metrics', (req, res) => {
     const updated = mutateStore((draft) => {
       const job = draft.trainingJobs.find((j) => j.id === req.params.id);
       if (!job) return null;
+      if (job.status === 'cancelled') return job;
       job.status = 'running';
       job.currentStep = body.step;
       job.progressPct = Math.min(99, Math.round((body.step / Math.max(1, job.totalSteps)) * 100));
+      if (body.actualDevice) job.actualDevice = body.actualDevice;
+      if (body.tokensProcessed !== undefined) job.tokensProcessed = body.tokensProcessed;
+      if (body.durationSec !== undefined) job.durationSec = body.durationSec;
+      if (body.validationAvailable !== undefined) job.validationAvailable = body.validationAvailable;
       job.metrics.push({
         step: body.step,
         epoch: body.epoch,
         trainLoss: body.trainLoss,
-        valLoss: body.valLoss,
+        valLoss: body.valLoss ?? null, // NEVER copy trainLoss into valLoss
+        perplexity: body.perplexity ?? null,
         learningRate: body.learningRate,
         gpuUtilPct: body.gpuUtilPct,
         vramUsedGb: body.vramUsedGb,
+        tokensProcessed: body.tokensProcessed,
+        throughputTokPerSec: body.throughputTokPerSec,
+        durationSec: body.durationSec,
+        actualDevice: body.actualDevice,
         timestamp: new Date().toISOString(),
       });
       if (body.logMessage) {
@@ -914,19 +1249,161 @@ router.post('/training/jobs/:id/metrics', (req, res) => {
       res.status(404).json({ error: 'Job not found.' });
       return;
     }
-    res.json({ ok: true });
+    res.json({ ok: true, status: updated.status });
   } catch (err) {
     handleRouteError(res, err);
   }
 });
 
+// Authoritative checkpoint upload: accepts raw octet-stream bytes OR JSON { dataBase64 } and computes SHA-256 server-side
+router.post('/training/jobs/:id/checkpoint/upload', (req, res) => {
+  try {
+    const job = getStore().trainingJobs.find((j) => j.id === req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Job not found.' });
+      return;
+    }
+
+    let bytes: Buffer;
+    let step: number;
+    let epoch: number;
+    let trainLoss: number | undefined;
+    let valLoss: number | null = null;
+    let perplexity: number | null = null;
+    let workerSha: string | undefined;
+    let format: 'pytorch_pt' | 'safetensors' | 'gguf' | 'onnx' | 'hf_dir' = 'pytorch_pt';
+
+    if (Buffer.isBuffer(req.body)) {
+      bytes = req.body;
+      step = Number(req.query.step);
+      epoch = Number(req.query.epoch);
+      trainLoss = req.query.trainLoss !== undefined ? Number(req.query.trainLoss) : undefined;
+      valLoss = req.query.valLoss !== undefined ? Number(req.query.valLoss) : null;
+      perplexity = req.query.perplexity !== undefined ? Number(req.query.perplexity) : null;
+      workerSha = (req.headers['x-medico-worker-sha256'] as string | undefined) ?? (req.query.workerSha256 as string | undefined);
+      const qFmt = String(req.query.format || 'pytorch_pt');
+      if (['pytorch_pt', 'safetensors', 'gguf', 'onnx', 'hf_dir'].includes(qFmt)) {
+        format = qFmt as typeof format;
+      }
+    } else {
+      const body = z
+        .object({
+          step: z.number().int().min(1),
+          epoch: z.number().min(0),
+          trainLoss: z.number().finite().optional(),
+          valLoss: z.number().finite().nullable().optional(),
+          perplexity: z.number().finite().nullable().optional(),
+          workerSha256: z.string().min(16).max(128).optional(),
+          format: z.enum(['pytorch_pt', 'safetensors', 'gguf', 'onnx', 'hf_dir']).default('pytorch_pt'),
+          dataBase64: z.string().min(4),
+        })
+        .parse(req.body);
+      bytes = Buffer.from(body.dataBase64, 'base64');
+      step = body.step;
+      epoch = body.epoch;
+      trainLoss = body.trainLoss;
+      valLoss = body.valLoss ?? null;
+      perplexity = body.perplexity ?? null;
+      workerSha = body.workerSha256;
+      format = body.format;
+    }
+
+    if (!Number.isInteger(step) || step < 1 || !Number.isFinite(epoch) || epoch < 0) {
+      res.status(400).json({ error: 'Valid positive integer step and non-negative epoch are required.' });
+      return;
+    }
+
+    const store = getStore();
+    const arch = store.architectures.find((a) => a.id === job.architectureId);
+    const tok = job.tokenizerId ? store.tokenizers.find((t) => t.id === job.tokenizerId) : undefined;
+    const ckptId = `ckpt-${job.id}-s${step}-${Date.now()}`;
+
+    let manifest;
+    try {
+      manifest = saveCheckpointArtifact({
+        checkpointId: ckptId,
+        jobId: job.id,
+        step,
+        epoch,
+        format,
+        bytes,
+        workerReportedSha256: workerSha,
+        architectureConfig: arch ? serializeArchitectureForWorker(arch) : undefined,
+        tokenizer: tok ? { ...summarizeTokenizer(tok) } : undefined,
+        trainingConfig: job.hyperparameters,
+        datasetMeta: { datasetId: job.datasetId, datasetVersion: job.datasetVersion },
+        metrics: { step, epoch, trainLoss, valLoss, perplexity },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Artifact verification failed.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+
+    const ckpt = mutateStore((draft) => {
+      const j = draft.trainingJobs.find((x) => x.id === job.id)!;
+      const entry = {
+        id: ckptId,
+        jobId: j.id,
+        step,
+        epoch,
+        trainLoss,
+        valLoss,
+        perplexity,
+        sha256: manifest.serverComputedSha256,
+        workerReportedSha256: manifest.workerReportedSha256,
+        serverComputedSha256: manifest.serverComputedSha256,
+        checksumVerifiedByServer: true,
+        hasWeightsArtifact: true,
+        sizeMb: Math.max(manifest.sizeMb, 0.0001),
+        storageUri: `/api/artifacts/checkpoints/${ckptId}`,
+        manifestUri: `/api/artifacts/checkpoints/${ckptId}/manifest`,
+        format,
+        verified: true,
+        createdAt: manifest.createdAt,
+      };
+      j.checkpoints.push(entry);
+      j.logs.push({
+        timestamp: entry.createdAt,
+        level: 'info',
+        message: `Artifact uploaded & server SHA-256 verified at step ${step}: ${entry.serverComputedSha256.slice(0, 12)}... (${manifest.sizeBytes} bytes).`,
+      });
+      const mdl = draft.models.find((m) => m.architectureId === j.architectureId);
+      if (mdl) {
+        mdl.checkpoints.unshift(entry);
+        mdl.trainingJobId = j.id;
+        mdl.tokenizerId = j.tokenizerId;
+        mdl.tokenizerVersion = j.tokenizerVersion ?? mdl.tokenizerVersion;
+        mdl.deploymentStatus = 'checkpoint_verified';
+        mdl.updatedAt = entry.createdAt;
+      }
+      appendAuditLog(
+        draft,
+        'worker',
+        'worker',
+        'CHECKPOINT_ARTIFACT_VERIFIED',
+        ckptId,
+        `step=${step}, bytes=${manifest.sizeBytes}, sha256=${manifest.serverComputedSha256.slice(0, 16)}...`,
+        'info'
+      );
+      return entry;
+    }, 'training_updated');
+
+    res.status(201).json(ckpt);
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+// Legacy metadata-only checkpoint route: explicitly marks checksumVerifiedByServer=false & hasWeightsArtifact=false
 router.post('/training/jobs/:id/checkpoint', (req, res) => {
   try {
     const body = z
       .object({
         step: z.number().int().min(1),
         epoch: z.number().min(0),
-        valLoss: z.number().finite().optional(),
+        trainLoss: z.number().finite().optional(),
+        valLoss: z.number().finite().nullable().optional(),
         sha256: z.string().min(16).max(128),
         sizeMb: z.number().positive(),
         storageUri: z.string().min(4).max(300),
@@ -938,26 +1415,28 @@ router.post('/training/jobs/:id/checkpoint', (req, res) => {
       const job = draft.trainingJobs.find((j) => j.id === req.params.id);
       if (!job) return null;
       const ckpt = {
-        id: `ckpt-${Date.now()}`,
+        id: `ckpt-meta-${Date.now()}`,
         jobId: job.id,
-        ...body,
-        verified: true,
+        step: body.step,
+        epoch: body.epoch,
+        trainLoss: body.trainLoss,
+        valLoss: body.valLoss ?? null,
+        sha256: body.sha256,
+        workerReportedSha256: body.sha256,
+        checksumVerifiedByServer: false,
+        hasWeightsArtifact: false,
+        sizeMb: body.sizeMb,
+        storageUri: body.storageUri,
+        format: body.format,
+        verified: false, // Metadata-only cannot be treated as server-verified
         createdAt: new Date().toISOString(),
       };
       job.checkpoints.push(ckpt);
       job.logs.push({
         timestamp: ckpt.createdAt,
-        level: 'info',
-        message: `Checkpoint uploaded & verified at step ${body.step}: ${body.storageUri} (${body.sizeMb} MB).`,
+        level: 'warn',
+        message: `Metadata-only checkpoint recorded at step ${body.step} (no artifact bytes uploaded; server checksum NOT verified).`,
       });
-      // Update matching model entry in Model Registry with verified checkpoint
-      const mdl = draft.models.find((m) => m.architectureId === job.architectureId);
-      if (mdl) {
-        mdl.checkpoints.unshift(ckpt);
-        mdl.trainingJobId = job.id;
-        mdl.deploymentStatus = 'checkpoint_verified';
-        mdl.updatedAt = ckpt.createdAt;
-      }
       return ckpt;
     }, 'training_updated');
 
@@ -975,14 +1454,18 @@ router.post('/training/jobs/:id/complete', (req, res) => {
   const updated = mutateStore((draft) => {
     const job = draft.trainingJobs.find((j) => j.id === req.params.id);
     if (!job) return null;
-    if (job.checkpoints.length === 0) {
+    const hasVerifiedArtifact = job.checkpoints.some((c) => c.hasWeightsArtifact && c.checksumVerifiedByServer);
+    if (!hasVerifiedArtifact) {
       job.status = 'failed';
-      job.errorMessage = 'Rejected completion: no verified checkpoint artifact was uploaded.';
+      job.errorMessage = 'Rejected completion: no server-verified checkpoint weights artifact was uploaded.';
       job.updatedAt = new Date().toISOString();
       return job;
     }
     job.status = 'completed';
     job.progressPct = 100;
+    if (typeof req.body?.actualDevice === 'string') job.actualDevice = req.body.actualDevice;
+    if (typeof req.body?.tokensProcessed === 'number') job.tokensProcessed = req.body.tokensProcessed;
+    if (typeof req.body?.durationSec === 'number') job.durationSec = req.body.durationSec;
     job.completedAt = new Date().toISOString();
     job.updatedAt = job.completedAt;
     if (job.workerId) {
@@ -1009,6 +1492,13 @@ router.post('/training/jobs/:id/cancel', (req, res) => {
     job.status = 'cancelled';
     job.updatedAt = new Date().toISOString();
     job.logs.push({ timestamp: job.updatedAt, level: 'warn', message: 'Job cancelled by operator.' });
+    if (job.workerId) {
+      const w = draft.workers.find((x) => x.id === job.workerId);
+      if (w && w.currentJobId === job.id) {
+        w.status = 'online';
+        w.currentJobId = undefined;
+      }
+    }
     return job;
   }, 'training_updated');
   if (!updated) {
@@ -1016,6 +1506,128 @@ router.post('/training/jobs/:id/cancel', (req, res) => {
     return;
   }
   res.json(updated);
+});
+
+// ---------------------------------------------------------------------------
+// Inference Studio (Worker-backed real checkpoint inference ONLY)
+// ---------------------------------------------------------------------------
+router.get('/inference/requests', (_req, res) => {
+  res.json({ requests: getStore().inferenceRequests ?? [] });
+});
+
+router.post('/inference/requests', (req, res) => {
+  try {
+    const body = z
+      .object({
+        modelId: z.string().min(1),
+        checkpointId: z.string().min(1),
+        prompt: z.string().min(1).max(4000),
+        parameters: z.object({
+          temperature: z.number().min(0).max(2).default(0.8),
+          topK: z.number().int().min(0).max(200).default(40),
+          topP: z.number().min(0.05).max(1).default(0.9),
+          maxNewTokens: z.number().int().min(1).max(512).default(64),
+        }),
+      })
+      .parse(req.body);
+
+    const store = getStore();
+    const model = store.models.find((m) => m.id === body.modelId);
+    if (!model) {
+      res.status(404).json({ error: 'Model not found in registry.' });
+      return;
+    }
+    const ckpt = model.checkpoints.find((c) => c.id === body.checkpointId);
+    if (!ckpt || !ckpt.hasWeightsArtifact || !ckpt.checksumVerifiedByServer) {
+      res.status(400).json({
+        error:
+          'Inference blocked: selected checkpoint has no server-verified weights artifact. Complete a real training run first.',
+      });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const infReq = {
+      id: `inf-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      modelId: model.id,
+      modelName: `${model.name} (${model.version})`,
+      checkpointId: ckpt.id,
+      prompt: body.prompt,
+      parameters: body.parameters,
+      status: 'queued' as const,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    mutateStore((draft) => {
+      draft.inferenceRequests.unshift(infReq);
+      if (draft.inferenceRequests.length > 100) draft.inferenceRequests.length = 100;
+    }, 'inference_updated');
+
+    res.status(201).json(infReq);
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+router.get('/workers/:id/next-inference', (req, res) => {
+  const workerId = req.params.id;
+  const worker = getStore().workers.find((w) => w.id === workerId);
+  if (!worker) {
+    res.status(404).json({ error: 'Worker not found.' });
+    return;
+  }
+  const nextReq = mutateStore((draft) => {
+    const reqItem = draft.inferenceRequests.find((r) => r.status === 'queued');
+    if (!reqItem) return null;
+    reqItem.status = 'running';
+    reqItem.workerId = workerId;
+    reqItem.updatedAt = new Date().toISOString();
+    return reqItem;
+  }, 'inference_updated');
+
+  res.json({ request: nextReq });
+});
+
+router.post('/inference/requests/:id/complete', (req, res) => {
+  try {
+    const body = z
+      .object({
+        status: z.enum(['completed', 'failed']),
+        outputText: z.string().optional(),
+        promptTokens: z.number().int().min(0).optional(),
+        generatedTokens: z.number().int().min(0).optional(),
+        tokensPerSec: z.number().min(0).optional(),
+        latencyMs: z.number().min(0).optional(),
+        actualDevice: z.string().max(40).optional(),
+        errorMessage: z.string().max(600).optional(),
+      })
+      .parse(req.body);
+
+    const updated = mutateStore((draft) => {
+      const item = draft.inferenceRequests.find((r) => r.id === req.params.id);
+      if (!item) return null;
+      item.status = body.status;
+      item.outputText = body.outputText;
+      item.promptTokens = body.promptTokens;
+      item.generatedTokens = body.generatedTokens;
+      item.tokensPerSec = body.tokensPerSec;
+      item.latencyMs = body.latencyMs;
+      item.actualDevice = body.actualDevice;
+      item.errorMessage = body.errorMessage;
+      item.updatedAt = new Date().toISOString();
+      item.completedAt = item.updatedAt;
+      return item;
+    }, 'inference_updated');
+
+    if (!updated) {
+      res.status(404).json({ error: 'Inference request not found.' });
+      return;
+    }
+    res.json(updated);
+  } catch (err) {
+    handleRouteError(res, err);
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1652,9 +2264,53 @@ router.patch('/settings/security', (req, res) => {
   }
 });
 
-// Download real PyTorch / Colab worker script & PostgreSQL schema
+// Download real PyTorch / Colab worker bundle, artifacts & PostgreSQL schema
 router.get('/artifacts/worker-script', (_req, res) => {
   res.download('worker/medico_worker.py', 'medico_worker.py');
+});
+
+router.get('/artifacts/model-py', (_req, res) => {
+  res.download('worker/medico_model.py', 'medico_model.py');
+});
+
+router.get('/artifacts/tokenizer-py', (_req, res) => {
+  res.download('worker/medico_tokenizer.py', 'medico_tokenizer.py');
+});
+
+router.get('/artifacts/colab-notebook', (_req, res) => {
+  res.download('worker/MEDICO_AI_Foundry_Colab.ipynb', 'MEDICO_AI_Foundry_Colab.ipynb');
+});
+
+router.get('/artifacts/checkpoints/:id/manifest', (req, res) => {
+  try {
+    const manifest = readCheckpointManifest(req.params.id);
+    if (!manifest) {
+      res.status(404).json({ error: 'Checkpoint manifest not found.' });
+      return;
+    }
+    res.json(manifest);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid checkpoint id.' });
+  }
+});
+
+router.get('/artifacts/checkpoints/:id', (req, res) => {
+  try {
+    const manifest = readCheckpointManifest(req.params.id);
+    if (!manifest) {
+      res.status(404).json({ error: 'Checkpoint artifact not found.' });
+      return;
+    }
+    const filePath = readCheckpointWeightsPath(req.params.id, manifest.format);
+    if (!filePath) {
+      res.status(404).json({ error: 'Checkpoint weights file missing on disk.' });
+      return;
+    }
+    const ext = filePath.endsWith('.safetensors') ? '.safetensors' : filePath.endsWith('.gguf') ? '.gguf' : filePath.endsWith('.onnx') ? '.onnx' : '.pt';
+    res.download(filePath, `${req.params.id}${ext}`);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid checkpoint id.' });
+  }
 });
 
 router.get('/artifacts/schema-sql', (_req, res) => {

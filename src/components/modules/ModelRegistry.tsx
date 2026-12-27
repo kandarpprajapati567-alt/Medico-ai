@@ -1,15 +1,17 @@
 import React, { useState } from 'react';
-import { Download } from 'lucide-react';
-import type { EvaluationRun, ModelRegistryEntry } from '../../types/foundry';
+import { Download, Terminal } from 'lucide-react';
+import type { EvaluationRun, ModelRegistryEntry, ModuleId } from '../../types/foundry';
 import { formatParamCount } from '../../lib/architecture';
-import { MetaRow, Panel, PanelHeader, StatusLabel } from '../common/UI';
+import { MetaRow, Panel, PanelHeader, SecondaryButton, StatusLabel } from '../common/UI';
 
 export function ModelRegistry({
   models,
   evaluations,
+  onNavigate,
 }: {
   models: ModelRegistryEntry[];
   evaluations: EvaluationRun[];
+  onNavigate?: (id: ModuleId) => void;
 }) {
   const [selectedIds, setSelectedIds] = useState<string[]>(models.slice(0, 2).map((m) => m.id));
 
@@ -142,17 +144,53 @@ export function ModelRegistry({
                     <div>Datasets: <span className="font-mono text-[#E6ECF5]">{m.datasetVersions.length > 0 ? m.datasetVersions.join(', ') : 'none assigned'}</span></div>
                     <div>Formats: <span className="font-mono text-[#E6ECF5]">{m.exportFormats.join(' / ').toUpperCase()}</span></div>
                   </div>
-                  <div className="pt-2 border-t border-[#1F2837] space-y-1">
+                  <div className="pt-2 border-t border-[#1F2837] space-y-2">
                     <StatusLabel
                       tone={verifiedCkpts.length > 0 ? 'nominal' : 'warning'}
                       label={verifiedCkpts.length > 0 ? `${verifiedCkpts.length} verified checkpoint` : 'No verified checkpoint yet'}
                     />
+                    {verifiedCkpts[0] && (
+                      <div className="space-y-1 text-[11px] font-mono text-[#9AA8BE]">
+                        <div>
+                          sha256: {(verifiedCkpts[0].serverComputedSha256 ?? verifiedCkpts[0].sha256).slice(0, 18)}…
+                        </div>
+                        <div className="flex flex-wrap gap-3 font-sans">
+                          <span className={verifiedCkpts[0].checksumVerifiedByServer ? 'text-[#6EE7B7]' : 'text-[#FBBF24]'}>
+                            {verifiedCkpts[0].checksumVerifiedByServer
+                              ? 'Server SHA-256 verified'
+                              : 'Metadata only (unverified)'}
+                          </span>
+                          {verifiedCkpts[0].hasWeightsArtifact && (
+                            <>
+                              <a
+                                href={`/api/artifacts/checkpoints/${verifiedCkpts[0].id}`}
+                                className="text-[#22D3EE] hover:underline"
+                              >
+                                weights .pt
+                              </a>
+                              <a
+                                href={`/api/artifacts/checkpoints/${verifiedCkpts[0].id}/manifest`}
+                                className="text-[#9AA8BE] hover:text-white"
+                              >
+                                manifest
+                              </a>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    )}
                     <div>
                       <StatusLabel
                         tone={approvedEval ? 'nominal' : 'muted'}
                         label={approvedEval ? 'Clinician evaluation approved' : 'Pending clinician review'}
                       />
                     </div>
+                    {onNavigate && verifiedCkpts.some((c) => c.hasWeightsArtifact && c.checksumVerifiedByServer) && (
+                      <SecondaryButton onClick={() => onNavigate('inference-studio')} className="mt-1">
+                        <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
+                        Open in Inference Studio
+                      </SecondaryButton>
+                    )}
                   </div>
                 </div>
               );

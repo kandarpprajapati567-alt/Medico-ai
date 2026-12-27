@@ -1,5 +1,83 @@
 import type { ArchitectureEstimates, TransformerConfig } from '../types/foundry';
 
+export function validateTransformerConfig(config: TransformerConfig): string[] {
+  const errors: string[] = [];
+  if (!Number.isInteger(config.vocabSize) || config.vocabSize < 16) {
+    errors.push(`vocabSize (${config.vocabSize}) must be an integer >= 16.`);
+  }
+  if (!Number.isInteger(config.hiddenSize) || config.hiddenSize < 16) {
+    errors.push(`hiddenSize (${config.hiddenSize}) must be an integer >= 16.`);
+  }
+  if (!Number.isInteger(config.numLayers) || config.numLayers < 1) {
+    errors.push(`numLayers (${config.numLayers}) must be an integer >= 1.`);
+  }
+  if (!Number.isInteger(config.intermediateSize) || config.intermediateSize < 16) {
+    errors.push(`intermediateSize (${config.intermediateSize}) must be an integer >= 16.`);
+  }
+  if (!Number.isInteger(config.contextLength) || config.contextLength < 16) {
+    errors.push(`contextLength (${config.contextLength}) must be an integer >= 16.`);
+  }
+  if (!Number.isInteger(config.numAttentionHeads) || config.numAttentionHeads < 1) {
+    errors.push(`numAttentionHeads (${config.numAttentionHeads}) must be an integer >= 1.`);
+  }
+  if (!Number.isInteger(config.numKeyValueHeads) || config.numKeyValueHeads < 1) {
+    errors.push(`numKeyValueHeads (${config.numKeyValueHeads}) must be an integer >= 1.`);
+  }
+  if (config.numAttentionHeads > 0 && config.hiddenSize % config.numAttentionHeads !== 0) {
+    errors.push(`hiddenSize (${config.hiddenSize}) must be divisible by numAttentionHeads (${config.numAttentionHeads}).`);
+  }
+  if (config.numAttentionHeads > 0 && config.numKeyValueHeads > 0 && config.numAttentionHeads % config.numKeyValueHeads !== 0) {
+    errors.push(`numAttentionHeads (${config.numAttentionHeads}) must be divisible by numKeyValueHeads (${config.numKeyValueHeads}).`);
+  }
+  if (config.numAttentionHeads > 0 && config.hiddenSize % config.numAttentionHeads === 0) {
+    const headDim = config.hiddenSize / config.numAttentionHeads;
+    if (config.positionalEncoding === 'RoPE' && headDim % 2 !== 0) {
+      errors.push(`RoPE requires an even head dimension, got head_dim=${headDim} (hiddenSize / numAttentionHeads).`);
+    }
+  }
+  if (config.dropout < 0 || config.dropout > 0.5) {
+    errors.push(`dropout (${config.dropout}) must be between 0.0 and 0.5.`);
+  }
+  if (config.family === 'encoder_only' && config.attentionMechanism === 'causal_sdpa') {
+    errors.push('encoder_only architecture uses bidirectional attention and is incompatible with causal_sdpa.');
+  }
+  if (config.family === 'encoder_decoder') {
+    errors.push('encoder_decoder training is not yet implemented in the PyTorch worker; use decoder_only for causal LM training.');
+  }
+  if (config.family === 'encoder_only' && config.positionalEncoding === 'ALiBi') {
+    errors.push('ALiBi is currently implemented for causal decoder_only attention only.');
+  }
+  if (config.attentionMechanism && config.attentionMechanism !== 'causal_sdpa' && config.attentionMechanism !== 'manual_causal') {
+    errors.push(`Unsupported attentionMechanism: ${String(config.attentionMechanism)}.`);
+  }
+  return errors;
+}
+
+export function serializeArchitectureForWorker(config: TransformerConfig): Record<string, unknown> {
+  const est = estimateTransformer(config);
+  return {
+    id: config.id,
+    name: config.name,
+    version: config.version,
+    track: config.track,
+    family: config.family,
+    vocab_size: config.vocabSize,
+    hidden_size: config.hiddenSize,
+    num_layers: config.numLayers,
+    num_attention_heads: config.numAttentionHeads,
+    num_key_value_heads: config.numKeyValueHeads,
+    intermediate_size: config.intermediateSize,
+    context_length: config.contextLength,
+    normalization: config.normalization,
+    positional_encoding: config.positionalEncoding,
+    activation: config.activation,
+    attention_mechanism: config.attentionMechanism ?? 'causal_sdpa',
+    tie_embeddings: config.tieEmbeddings,
+    dropout: config.dropout,
+    estimated_parameters: est.totalParams,
+  };
+}
+
 /**
  * Exact parameter, memory, KV-cache, and FLOPs estimator for Transformer architectures.
  * Supports Decoder-Only, Encoder-Only, and Encoder-Decoder families with MHA/GQA and SwiGLU/GELU/SiLU.
@@ -20,16 +98,17 @@ export function estimateTransformer(config: TransformerConfig): ArchitectureEsti
   } = config;
 
   const warnings: string[] = [];
+  const validationErrors = validateTransformerConfig(config);
   const isValidHeadDivisibility =
     numAttentionHeads > 0 &&
     hiddenSize % numAttentionHeads === 0 &&
     numKeyValueHeads > 0 &&
     numAttentionHeads % numKeyValueHeads === 0;
 
-  if (hiddenSize % numAttentionHeads !== 0) {
+  if (numAttentionHeads > 0 && hiddenSize % numAttentionHeads !== 0) {
     warnings.push(`hiddenSize (${hiddenSize}) must be divisible by numAttentionHeads (${numAttentionHeads}).`);
   }
-  if (numAttentionHeads % numKeyValueHeads !== 0) {
+  if (numKeyValueHeads > 0 && numAttentionHeads % numKeyValueHeads !== 0) {
     warnings.push(`numAttentionHeads (${numAttentionHeads}) must be divisible by numKeyValueHeads (${numKeyValueHeads}).`);
   }
 
@@ -131,6 +210,7 @@ export function estimateTransformer(config: TransformerConfig): ArchitectureEsti
     kvCacheFp16MbAtFullCtx,
     estimatedFlopsPerToken,
     isValidHeadDivisibility,
+    validationErrors,
     warnings,
   };
 }
@@ -172,6 +252,10 @@ class ${safeClassName}Config:
     intermediate_size: int = ${config.intermediateSize}
     max_position_embeddings: int = ${config.contextLength}
     dropout: float = ${config.dropout}
+    normalization: str = "${config.normalization}"
+    positional_encoding: str = "${config.positionalEncoding}"
+    activation: str = "${config.activation}"
+    attention_mechanism: str = "${config.attentionMechanism ?? 'causal_sdpa'}"
     tie_word_embeddings: bool = ${config.tieEmbeddings ? 'True' : 'False'}
     norm_eps: float = 1e-6
 
@@ -342,11 +426,13 @@ export function generateConfigJson(config: TransformerConfig): string {
       norm_type: config.normalization,
       positional_encoding: config.positionalEncoding,
       hidden_act: config.activation,
+      attention_mechanism: config.attentionMechanism ?? 'causal_sdpa',
       tie_word_embeddings: config.tieEmbeddings,
       dropout: config.dropout,
       estimated_parameters: est.totalParams,
       estimated_bf16_mb: Number(est.weightsBf16Mb.toFixed(2)),
       estimated_kv_cache_fp16_mb: Number(est.kvCacheFp16MbAtFullCtx.toFixed(2)),
+      validation_errors: est.validationErrors,
     },
     null,
     2

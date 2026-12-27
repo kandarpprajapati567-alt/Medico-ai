@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Download, Search, Trash2, Upload } from 'lucide-react';
-import type { DatasetCategory, DatasetFormat, MedicalDataset } from '../../types/foundry';
+import type { DatasetCategory, DatasetFormat, MedicalDataset, TokenizerSummary } from '../../types/foundry';
 import { apiFetch } from '../../lib/apiClient';
 import {
   DangerButton,
@@ -26,9 +26,11 @@ const SAMPLE_JSONL = `{"instruction":"Explain elevated fasting blood sugar","inp
 
 export function DataLab({
   datasets,
+  tokenizers,
   onRefresh,
 }: {
   datasets: Omit<MedicalDataset, 'records' | 'splits'>[];
+  tokenizers: TokenizerSummary[];
   onRefresh: () => Promise<void>;
 }) {
   const [tab, setTab] = useState<'catalog' | 'ingest' | 'connectors'>('catalog');
@@ -37,6 +39,15 @@ export function DataLab({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [statsTokenizerId, setStatsTokenizerId] = useState(tokenizers[0]?.id ?? '');
+  const [tokenStats, setTokenStats] = useState<{
+    ready: boolean;
+    errors: string[];
+    warnings: string[];
+    trainTokens: { rowCount: number; totalTokens: number; unknownRatePct: number; maxTokens: number };
+    valTokens: { rowCount: number; totalTokens: number; unknownRatePct: number };
+    validationAvailable: boolean;
+  } | null>(null);
 
   // Ingestion form state
   const [name, setName] = useState('');
@@ -61,12 +72,28 @@ export function DataLab({
 
   const loadDetail = async (id: string) => {
     setSelectedId(id);
+    setTokenStats(null);
     setError(null);
     try {
       const ds = await apiFetch<MedicalDataset>(`/api/datasets/${id}`);
       setDetail(ds);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load dataset detail.');
+    }
+  };
+
+  const handleCheckTokenStats = async (datasetId: string) => {
+    const tokId = statsTokenizerId || tokenizers[0]?.id;
+    if (!tokId) return;
+    setError(null);
+    try {
+      const res = await apiFetch<NonNullable<typeof tokenStats>>(`/api/datasets/${datasetId}/stats`, {
+        method: 'POST',
+        body: JSON.stringify({ tokenizerId: tokId, contextLength: 256, minTrainTokens: 16 }),
+      });
+      setTokenStats(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to estimate dataset token counts.');
     }
   };
 
@@ -242,13 +269,19 @@ export function DataLab({
                   title={activeMeta.name}
                   subtitle={`${activeMeta.source} · License: ${activeMeta.license}`}
                   action={
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 shrink-0 flex-nowrap">
                       <a
-                        href={`/api/datasets/${activeMeta.id}/export?split=train`}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-[#19202D] border border-[#283447] text-[#D7E0EE] hover:bg-[#20293A] whitespace-nowrap"
+                        href={`/api/datasets/${activeMeta.id}/export?split=train&format=jsonl`}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-[#19202D] border border-[#283447] text-[#D7E0EE] hover:bg-[#20293A] whitespace-nowrap"
                       >
                         <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        Train JSONL
+                        Train
+                      </a>
+                      <a
+                        href={`/api/datasets/${activeMeta.id}/export?split=val&format=jsonl`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium bg-[#19202D] border border-[#283447] text-[#9AA8BE] hover:text-white whitespace-nowrap"
+                      >
+                        Val
                       </a>
                       <DangerButton onClick={() => handleDelete(activeMeta.id)}>
                         <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -314,6 +347,53 @@ export function DataLab({
                         </div>
                       </div>
                     </div>
+                  </div>
+
+                  {/* Tokenizer-Backed Training Readiness */}
+                  <div className="pt-4 border-t border-[#1F2837] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <h4 className="text-xs font-semibold text-[#CBD5E1]">Tokenizer Stats & Training Readiness</h4>
+                      <div className="flex items-center gap-2">
+                        <select
+                          aria-label="Tokenizer for token count check"
+                          value={statsTokenizerId || tokenizers[0]?.id || ''}
+                          onChange={(e) => setStatsTokenizerId(e.target.value)}
+                          className={`${selectClass} py-1 text-xs max-w-[240px]`}
+                        >
+                          {tokenizers.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name} ({t.vocabSize}v)
+                            </option>
+                          ))}
+                        </select>
+                        <SecondaryButton onClick={() => handleCheckTokenStats(activeMeta.id)} disabled={tokenizers.length === 0}>
+                          Compute Tokens
+                        </SecondaryButton>
+                      </div>
+                    </div>
+                    {tokenStats && (
+                      <div className="p-3.5 rounded bg-[#0E131B] border border-[#1F2837] space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <StatusLabel
+                            tone={tokenStats.ready ? 'nominal' : 'error'}
+                            label={tokenStats.ready ? 'Ready for PyTorch training' : 'Blocked — insufficient data'}
+                          />
+                          <MetaRow
+                            items={[
+                              `train: ${tokenStats.trainTokens.totalTokens} tok (${tokenStats.trainTokens.unknownRatePct}% unk)`,
+                              `val: ${tokenStats.valTokens.totalTokens} tok`,
+                              tokenStats.validationAvailable ? 'val split OK' : 'val unavailable',
+                            ]}
+                          />
+                        </div>
+                        {tokenStats.errors.map((e) => (
+                          <div key={e} className="text-[11px] text-[#FCA5A5]">• {e}</div>
+                        ))}
+                        {tokenStats.warnings.map((w) => (
+                          <div key={w} className="text-[11px] text-[#FBBF24]">• {w}</div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {detail && detail.id === activeMeta.id && (

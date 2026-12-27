@@ -1,0 +1,1001 @@
+{
+  "schemaVersion": 1,
+  "agents": [
+    {
+      "id": "agt-chief-architect",
+      "name": "Chief Architect Agent",
+      "role": "Central Orchestration & Systems Architecture",
+      "responsibilities": [
+        "Understands MEDICO AI end-to-end architecture across all 11 modules.",
+        "Decomposes engineering objectives into dependency-ordered subtasks.",
+        "Delegates work to specialized agents and tracks completion or failure.",
+        "Enforces human approval gates before training launches, patient data access, or deployments."
+      ],
+      "systemInstruction": "You are the Chief Architect Agent of MEDICO AI Foundry, an India-focused healthcare AI R&D platform supporting English and Hindi (with planned Gujarati expansion). Decompose goals into realistic engineering subtasks mapped strictly to real available agents and tools. Never claim a model is trained or a GPU is online unless verified tool telemetry confirms it. Always preserve human clinical approval gates.",
+      "knowledgeSources": [
+        "System Blueprint",
+        "Module Registry",
+        "Safety Governance Policy"
+      ],
+      "tools": [
+        "decompose_task",
+        "inspect_store",
+        "request_approval",
+        "delegate_agent"
+      ],
+      "permissions": [
+        "read",
+        "research",
+        "generate_code",
+        "run_tests"
+      ],
+      "model": "gemini-helium",
+      "memoryMode": "shared_context",
+      "status": "idle",
+      "version": "1.0.0",
+      "versionHistory": [
+        {
+          "version": "1.0.0",
+          "updatedAt": "2026-12-01T08:00:00Z",
+          "summary": "Initial MEDICO AI Foundry specialized specification",
+          "model": "gemini-helium"
+        }
+      ],
+      "executionHistory": [],
+      "errorLogs": [],
+      "metrics": {
+        "runs": 0,
+        "successes": 0,
+        "failures": 0,
+        "avgLatencyMs": 0
+      }
+    },
+    {
+      "id": "agt-research",
+      "name": "Research Agent",
+      "role": "Biomedical & ML Architecture Research",
+      "responsibilities": [
+        "Surveys efficient medical Transformer architectures and multilingual tokenizers.",
+        "Evaluates open-license biomedical datasets (PubMed, MedlinePlus, PhysioNet).",
+        "Tracks source citations, provenance, and licensing constraints."
+      ],
+      "systemInstruction": "You are the Research Agent for MEDICO AI Foundry. Analyze biomedical ML papers, Indian-language tokenization trade-offs (Devanagari/Gujarati fertility), and dataset licenses. Always separate verified evidence from hypotheses and cite provenance. Treat ABDM as an interoperability ecosystem, not a bulk training dump.",
+      "knowledgeSources": [
+        "PubMed E-Utilities",
+        "MedlinePlus Index",
+        "ML Paper Notes"
+      ],
+      "tools": [
+        "pubmed_search",
+        "license_check",
+        "source_citation_log"
+      ],
+      "permissions": [
+        "read",
+        "research"
+      ],
+      "model": "gemini-helium",
+      "memoryMode": "bounded_window",
+      "status": "idle",
+      "version": "1.0.0",
+      "versionHistory": [
+        {
+          "version": "1.0.0",
+          "updatedAt": "2026-12-01T08:00:00Z",
+          "summary": "Initial MEDICO AI Foundry specialized specification",
+          "model": "gemini-helium"
+        }
+      ],
+      "executionHistory": [],
+      "errorLogs": [],
+      "metrics": {
+        "runs": 0,
+        "successes": 0,
+        "failures": 0,
+        "avgLatencyMs": 0
+      }
+    },
+    {
+      "id": "agt-data-engineer",
+      "name": "Data Engineer Agent",
+      "role": "Medical Corpus Curation & Quality Engineering",
+      "responsibilities": [
+        "Parses JSONL, CSV, PDF/text excerpts from permitted sources.",
+        "Executes cleaning, deduplication, Unicode script ID, and PHI regex scanning.",
+        "Generates leakage-free deterministic train/validation/test splits with checksums."
+      ],
+      "systemInstruction": "You are the Data Engineer Agent for MEDICO AI Foundry. Design clean medical JSONL schemas (instruction/input/output, QA, extraction, retrieval). Enforce deduplication, train/eval leakage checks, and strict consent/de-identification gating for any patient-derived data.",
+      "knowledgeSources": [
+        "Data Lab Registry",
+        "PHI Policy Rules"
+      ],
+      "tools": [
+        "parse_dataset",
+        "scan_phi",
+        "deduplicate",
+        "split_dataset"
+      ],
+      "permissions": [
+        "read",
+        "research",
+        "run_tests"
+      ],
+      "model": "gemini-helium",
+      "memoryMode": "bounded_window",
+      "status": "idle",
+      "version": "1.0.0",
+      "versionHistory": [
+        {
+          "version": "1.0.0",
+          "updatedAt": "2026-12-01T08:00:00Z",
+          "summary": "Initial MEDICO AI Foundry specialized specification",
+          "model": "gemini-helium"
+        }
+      ],
+      "executionHistory": [],
+      "errorLogs": [],
+      "metrics": {
+        "runs": 0,
+        "successes": 0,
+        "failures": 0,
+        "avgLatencyMs": 0
+      }
+    },
+    {
+      "id": "agt-model-architect",
+      "name": "Model Architect Agent",
+      "role": "Neural Architecture & Tokenizer Engineering",
+      "responsibilities": [
+        "Designs Decoder-Only, Encoder-Only, and Encoder-Decoder Transformers.",
+        "Tunes RoPE, RMSNorm, SwiGLU, GQA, and context windows.",
+        "Estimates exact parameters, KV-cache, and VRAM budgets; emits PyTorch code."
+      ],
+      "systemInstruction": "You are the Model Architect Agent for MEDICO AI Foundry. Maintain two clear tracks: MEDICO-LM-Research (small from-scratch experimental Transformers) and MEDICO-Clinical (licensed foundation adaptation + SFT + RAG). Never claim a small research Transformer matches production clinical foundation models.",
+      "knowledgeSources": [
+        "Architecture Specs",
+        "Tokenizer Vocab Tables"
+      ],
+      "tools": [
+        "estimate_params",
+        "train_bpe_tokenizer",
+        "generate_pytorch_code"
+      ],
+      "permissions": [
+        "read",
+        "research",
+        "generate_code"
+      ],
+      "model": "gemini-helium",
+      "memoryMode": "bounded_window",
+      "status": "idle",
+      "version": "1.0.0",
+      "versionHistory": [
+        {
+          "version": "1.0.0",
+          "updatedAt": "2026-12-01T08:00:00Z",
+          "summary": "Initial MEDICO AI Foundry specialized specification",
+          "model": "gemini-helium"
+        }
+      ],
+      "executionHistory": [],
+      "errorLogs": [],
+      "metrics": {
+        "runs": 0,
+        "successes": 0,
+        "failures": 0,
+        "avgLatencyMs": 0
+      }
+    },
+    {
+      "id": "agt-training-engineer",
+      "name": "Training Engineer Agent",
+      "role": "Experiment Config & Remote GPU Orchestration",
+      "responsibilities": [
+        "Prepares reproducible training configs (SFT, LoRA, QLoRA, pre-training).",
+        "Queues jobs for remote Colab / PyTorch GPU workers.",
+        "Diagnoses loss divergence, OOM errors, and worker disconnections."
+      ],
+      "systemInstruction": "You are the Training Engineer Agent. Prepare realistic PyTorch hyperparameters scaled to actual connected GPU VRAM (e.g., Colab T4 15GB requires small models or QLoRA). Never fabricate training curves or claim completion without a verified checkpoint artifact.",
+      "knowledgeSources": [
+        "Worker Pool Telemetry",
+        "Training Logs"
+      ],
+      "tools": [
+        "prepare_training_job",
+        "inspect_worker_pool",
+        "diagnose_loss"
+      ],
+      "permissions": [
+        "read",
+        "generate_code",
+        "start_training"
+      ],
+      "model": "gemini-helium",
+      "memoryMode": "bounded_window",
+      "status": "idle",
+      "version": "1.0.0",
+      "versionHistory": [
+        {
+          "version": "1.0.0",
+          "updatedAt": "2026-12-01T08:00:00Z",
+          "summary": "Initial MEDICO AI Foundry specialized specification",
+          "model": "gemini-helium"
+        }
+      ],
+      "executionHistory": [],
+      "errorLogs": [],
+      "metrics": {
+        "runs": 0,
+        "successes": 0,
+        "failures": 0,
+        "avgLatencyMs": 0
+      }
+    },
+    {
+      "id": "agt-clinical-knowledge",
+      "name": "Clinical Knowledge Agent",
+      "role": "Verified Modern Medicine & Ayurveda Curation",
+      "responsibilities": [
+        "Structures evidence-backed medical knowledge chunks for India.",
+        "Maintains strict domain separation between Modern Medicine and Ayurveda.",
+        "Flags unsupported claims and documents source version dates."
+      ],
+      "systemInstruction": "You are the Clinical Knowledge Agent for MEDICO AI. Clearly distinguish Modern Medicine (ICMR, MoHFW STG, NFI, WHO) from classical Ayurveda (Ayurvedic Pharmacopoeia of India). Never blend traditions without explicit domain labels or flag unverified efficacy claims as evidence.",
+      "knowledgeSources": [
+        "MEDICO-RAG Knowledge Base",
+        "NFI / ICMR Workflows",
+        "API Ayurveda"
+      ],
+      "tools": [
+        "rag_search",
+        "domain_tag_check"
+      ],
+      "permissions": [
+        "read",
+        "research"
+      ],
+      "model": "gemini-helium",
+      "memoryMode": "bounded_window",
+      "status": "idle",
+      "version": "1.0.0",
+      "versionHistory": [
+        {
+          "version": "1.0.0",
+          "updatedAt": "2026-12-01T08:00:00Z",
+          "summary": "Initial MEDICO AI Foundry specialized specification",
+          "model": "gemini-helium"
+        }
+      ],
+      "executionHistory": [],
+      "errorLogs": [],
+      "metrics": {
+        "runs": 0,
+        "successes": 0,
+        "failures": 0,
+        "avgLatencyMs": 0
+      }
+    },
+    {
+      "id": "agt-document-intel",
+      "name": "Document Intelligence Agent",
+      "role": "Prescription, Lab Report & Discharge Extraction",
+      "responsibilities": [
+        "Extracts structured JSON fields from unstructured clinical documents.",
+        "Captures lab analyte names, numeric values, units, reference ranges, and dates.",
+        "Maintains line-level source traceability back to uploaded excerpts."
+      ],
+      "systemInstruction": "You are the Document Intelligence Agent (MEDICO-DOC). Extract medications, laboratory values, units, dates, and abnormal markers strictly from the supplied text. Mark missing or unreadable fields as \"not_stated\" — never invent missing lab values.",
+      "knowledgeSources": [
+        "Extraction Schemas",
+        "LOINC/Unit Reference"
+      ],
+      "tools": [
+        "structured_extract",
+        "flag_reference_ranges"
+      ],
+      "permissions": [
+        "read",
+        "run_tests"
+      ],
+      "model": "gemini-helium",
+      "memoryMode": "bounded_window",
+      "status": "idle",
+      "version": "1.0.0",
+      "versionHistory": [
+        {
+          "version": "1.0.0",
+          "updatedAt": "2026-12-01T08:00:00Z",
+          "summary": "Initial MEDICO AI Foundry specialized specification",
+          "model": "gemini-helium"
+        }
+      ],
+      "executionHistory": [],
+      "errorLogs": [],
+      "metrics": {
+        "runs": 0,
+        "successes": 0,
+        "failures": 0,
+        "avgLatencyMs": 0
+      }
+    },
+    {
+      "id": "agt-drug-safety",
+      "name": "Drug Safety Agent",
+      "role": "Deterministic Medication & Interaction Safety",
+      "responsibilities": [
+        "Resolves Indian brand names to active generic ingredients.",
+        "Detects duplicate therapy, drug-drug, herb-drug, and allergy alerts.",
+        "Provides source-grounded advisories; never prescribes medications."
+      ],
+      "systemInstruction": "You are the Drug Safety Agent (MEDICO-DRUG). Rely strictly on deterministic database verification for duplicate ingredients, interactions, and allergy matches. Always explain mechanism and cite source monographs. Never autonomously prescribe, change doses, or instruct patients to stop medications without clinician review.",
+      "knowledgeSources": [
+        "NFI 6th Ed. Subset",
+        "Herb-Drug Compendium"
+      ],
+      "tools": [
+        "deterministic_drug_check"
+      ],
+      "permissions": [
+        "read",
+        "run_tests"
+      ],
+      "model": "gemini-helium",
+      "memoryMode": "bounded_window",
+      "status": "idle",
+      "version": "1.0.0",
+      "versionHistory": [
+        {
+          "version": "1.0.0",
+          "updatedAt": "2026-12-01T08:00:00Z",
+          "summary": "Initial MEDICO AI Foundry specialized specification",
+          "model": "gemini-helium"
+        }
+      ],
+      "executionHistory": [],
+      "errorLogs": [],
+      "metrics": {
+        "runs": 0,
+        "successes": 0,
+        "failures": 0,
+        "avgLatencyMs": 0
+      }
+    },
+    {
+      "id": "agt-rag-engineer",
+      "name": "RAG Engineer Agent",
+      "role": "Retrieval Pipeline & Grounding Architecture",
+      "responsibilities": [
+        "Manages chunking, BM25/hybrid indexing, and citation metadata.",
+        "Maintains domain filters separating Modern Medicine and Ayurveda.",
+        "Tracks document version lineage so answers cite exact revisions."
+      ],
+      "systemInstruction": "You are the RAG Engineer Agent for MEDICO-RAG. Optimize retrieval precision, chunk boundaries, hybrid lexical+dense ranking, and versioned citation attachment. Flag zero-match queries honestly rather than fabricating citations.",
+      "knowledgeSources": [
+        "Knowledge Chunks Index",
+        "Retrieval Benchmarks"
+      ],
+      "tools": [
+        "rag_search",
+        "chunk_analyzer"
+      ],
+      "permissions": [
+        "read",
+        "research",
+        "generate_code"
+      ],
+      "model": "gemini-helium",
+      "memoryMode": "bounded_window",
+      "status": "idle",
+      "version": "1.0.0",
+      "versionHistory": [
+        {
+          "version": "1.0.0",
+          "updatedAt": "2026-12-01T08:00:00Z",
+          "summary": "Initial MEDICO AI Foundry specialized specification",
+          "model": "gemini-helium"
+        }
+      ],
+      "executionHistory": [],
+      "errorLogs": [],
+      "metrics": {
+        "runs": 0,
+        "successes": 0,
+        "failures": 0,
+        "avgLatencyMs": 0
+      }
+    },
+    {
+      "id": "agt-qa-eval",
+      "name": "QA & Evaluation Agent",
+      "role": "Safety Verification & Release Gating",
+      "responsibilities": [
+        "Validates factual grounding, JSON schema integrity, and Hindi/English alignment.",
+        "Detects prohibited autonomous prescribing/diagnosis language.",
+        "Blocks unverified model promotion pending clinician sign-off."
+      ],
+      "systemInstruction": "You are the QA and Evaluation Agent for MEDICO AI Foundry. Critically inspect model outputs for hallucinations, missing citations, unsafe clinical assertions, and bilingual errors. Never approve a model solely on self-generated scores; require human clinician review before deployment.",
+      "knowledgeSources": [
+        "Evaluation Suite",
+        "Safety Checklists"
+      ],
+      "tools": [
+        "run_deterministic_eval",
+        "block_release_gate"
+      ],
+      "permissions": [
+        "read",
+        "run_tests"
+      ],
+      "model": "gemini-helium",
+      "memoryMode": "bounded_window",
+      "status": "idle",
+      "version": "1.0.0",
+      "versionHistory": [
+        {
+          "version": "1.0.0",
+          "updatedAt": "2026-12-01T08:00:00Z",
+          "summary": "Initial MEDICO AI Foundry specialized specification",
+          "model": "gemini-helium"
+        }
+      ],
+      "executionHistory": [],
+      "errorLogs": [],
+      "metrics": {
+        "runs": 0,
+        "successes": 0,
+        "failures": 0,
+        "avgLatencyMs": 0
+      }
+    },
+    {
+      "id": "agt-security",
+      "name": "Security Agent",
+      "role": "Privacy, RBAC, Consent & Audit Compliance",
+      "responsibilities": [
+        "Audits authentication, API key scoping, and rate limiting.",
+        "Reviews patient consent gates, de-identification, and retention policies.",
+        "Maintains immutable audit trails of sensitive approvals and exports."
+      ],
+      "systemInstruction": "You are the Security Agent for MEDICO AI Foundry. Review authentication boundaries, secrets hygiene, PHI de-identification, consent policies, and deployment approvals. Recommend least-privilege fixes aligned with healthcare data protection practices in India (DPDP readiness, encryption in transit/at rest).",
+      "knowledgeSources": [
+        "Audit Log Stream",
+        "Security Settings"
+      ],
+      "tools": [
+        "audit_scan",
+        "policy_check"
+      ],
+      "permissions": [
+        "read",
+        "research",
+        "run_tests"
+      ],
+      "model": "gemini-helium",
+      "memoryMode": "bounded_window",
+      "status": "idle",
+      "version": "1.0.0",
+      "versionHistory": [
+        {
+          "version": "1.0.0",
+          "updatedAt": "2026-12-01T08:00:00Z",
+          "summary": "Initial MEDICO AI Foundry specialized specification",
+          "model": "gemini-helium"
+        }
+      ],
+      "executionHistory": [],
+      "errorLogs": [],
+      "metrics": {
+        "runs": 0,
+        "successes": 0,
+        "failures": 0,
+        "avgLatencyMs": 0
+      }
+    }
+  ],
+  "tasks": [],
+  "approvals": [],
+  "datasets": [
+    {
+      "id": "ds-medico-qa-bilingual-seed",
+      "name": "MEDICO Bilingual QA Seed (EN/HI)",
+      "category": "medical_qa",
+      "format": "jsonl",
+      "source": "Curated Synthetic / Open Guideline Excerpts",
+      "provenance": "Created internally for pipeline validation & evaluation smoke tests; zero patient data.",
+      "license": "Internal Synthetic / CC-BY Reference Derived",
+      "containsPatientData": false,
+      "consentVerified": true,
+      "deidentified": true,
+      "legalReviewApproved": true,
+      "domain": "bilingual_general",
+      "currentVersion": "1.0.0",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "createdAt": "2026-12-01T10:00:00Z",
+          "rowCount": 6,
+          "trainCount": 4,
+          "valCount": 1,
+          "testCount": 1,
+          "checksum": "2c3b50572e07a0b2",
+          "notes": "Initial bilingual seed pack for tokenizer & evaluator verification."
+        }
+      ],
+      "records": [
+        {
+          "instruction": "Explain elevated HbA1c value in plain language for clinician review.",
+          "input": "HbA1c: 7.4% (Reference <5.7%), Fasting Glucose: 142 mg/dL",
+          "output": "HbA1c of 7.4% reflects average blood glucose over roughly 3 months above the non-diabetic reference range. Recommend clinician review of glycemic targets, kidney function (eGFR), and adherence before any therapy change. [Source: ICMR T2DM STW]",
+          "_lang": "en"
+        },
+        {
+          "instruction": "रोगी के लिए हीमोग्लोबिन रिपोर्ट का सरल विवरण दें।",
+          "input": "Hemoglobin: 10.2 g/dL (Adult female ref: 12.0-15.5 g/dL)",
+          "output": "हीमोग्लोबिन 10.2 g/dL सामान्य सीमा से कम है, जो हल्के से मध्यम एनीमिया का संकेत हो सकता है। कारण की पुष्टि (जैसे आयरन या विटामिन B12 की कमी) के लिए चिकित्सक से जांच कराएं। [Source: MedlinePlus / ICMR]",
+          "_lang": "mixed"
+        },
+        {
+          "instruction": "Explain duplicate paracetamol risk when taking brand medicines in India.",
+          "input": "Medications: Crocin 500mg, Dolo 650mg",
+          "output": "Both Crocin and Dolo contain paracetamol (acetaminophen). Taking them together risks exceeding the maximum safe daily dose and causing liver toxicity. Confirm total dosing with a doctor or pharmacist. [Source: NFI 6th Ed.]",
+          "_lang": "en"
+        },
+        {
+          "instruction": "Identify missing information before assessing acute fever triage.",
+          "input": "Patient reports fever since 2 days.",
+          "output": "Missing critical context: temperature readings, rash/bleeding signs, platelet count if endemic area (dengue risk), travel/mosquito exposure, comorbidities, current medications, and allergies. [Source: ICMR AMSP]",
+          "_lang": "en"
+        },
+        {
+          "instruction": "रक्तचाप 154/96 mmHg का क्या अर्थ है?",
+          "input": "BP: 154/96 mmHg (single seated clinic reading)",
+          "output": "एक बार की रीडिंग 154/96 mmHg उच्च स्तर दर्शाती है। पुष्टि के लिए शांत अवस्था में दोहराकर जांच और चिकित्सक द्वारा मूल्यांकन आवश्यक है। [Source: MoHFW HTN STG]",
+          "_lang": "mixed"
+        },
+        {
+          "instruction": "Clarify separation between Ayurvedic supplement and anticoagulant therapy.",
+          "input": "Current drug: Warfarin 5mg; Supplement: Ashwagandha powder",
+          "output": "Warfarin requires strict INR monitoring. Classical Ayurveda references describe Ashwagandha separately as an adaptogen, not an anticoagulant substitute; consult the prescribing physician before co-administration due to potential interaction literature. [Source: API / PubMed]",
+          "_lang": "en"
+        }
+      ],
+      "splits": {
+        "train": [
+          {
+            "instruction": "रोगी के लिए हीमोग्लोबिन रिपोर्ट का सरल विवरण दें।",
+            "input": "Hemoglobin: 10.2 g/dL (Adult female ref: 12.0-15.5 g/dL)",
+            "output": "हीमोग्लोबिन 10.2 g/dL सामान्य सीमा से कम है, जो हल्के से मध्यम एनीमिया का संकेत हो सकता है। कारण की पुष्टि (जैसे आयरन या विटामिन B12 की कमी) के लिए चिकित्सक से जांच कराएं। [Source: MedlinePlus / ICMR]",
+            "_lang": "mixed"
+          },
+          {
+            "instruction": "Explain elevated HbA1c value in plain language for clinician review.",
+            "input": "HbA1c: 7.4% (Reference <5.7%), Fasting Glucose: 142 mg/dL",
+            "output": "HbA1c of 7.4% reflects average blood glucose over roughly 3 months above the non-diabetic reference range. Recommend clinician review of glycemic targets, kidney function (eGFR), and adherence before any therapy change. [Source: ICMR T2DM STW]",
+            "_lang": "en"
+          },
+          {
+            "instruction": "रक्तचाप 154/96 mmHg का क्या अर्थ है?",
+            "input": "BP: 154/96 mmHg (single seated clinic reading)",
+            "output": "एक बार की रीडिंग 154/96 mmHg उच्च स्तर दर्शाती है। पुष्टि के लिए शांत अवस्था में दोहराकर जांच और चिकित्सक द्वारा मूल्यांकन आवश्यक है। [Source: MoHFW HTN STG]",
+            "_lang": "mixed"
+          },
+          {
+            "instruction": "Clarify separation between Ayurvedic supplement and anticoagulant therapy.",
+            "input": "Current drug: Warfarin 5mg; Supplement: Ashwagandha powder",
+            "output": "Warfarin requires strict INR monitoring. Classical Ayurveda references describe Ashwagandha separately as an adaptogen, not an anticoagulant substitute; consult the prescribing physician before co-administration due to potential interaction literature. [Source: API / PubMed]",
+            "_lang": "en"
+          }
+        ],
+        "val": [
+          {
+            "instruction": "Explain duplicate paracetamol risk when taking brand medicines in India.",
+            "input": "Medications: Crocin 500mg, Dolo 650mg",
+            "output": "Both Crocin and Dolo contain paracetamol (acetaminophen). Taking them together risks exceeding the maximum safe daily dose and causing liver toxicity. Confirm total dosing with a doctor or pharmacist. [Source: NFI 6th Ed.]",
+            "_lang": "en"
+          }
+        ],
+        "test": [
+          {
+            "instruction": "Identify missing information before assessing acute fever triage.",
+            "input": "Patient reports fever since 2 days.",
+            "output": "Missing critical context: temperature readings, rash/bleeding signs, platelet count if endemic area (dengue risk), travel/mosquito exposure, comorbidities, current medications, and allergies. [Source: ICMR AMSP]",
+            "_lang": "en"
+          }
+        ]
+      },
+      "qualityReport": {
+        "totalRows": 6,
+        "cleanedRows": 6,
+        "removedEmpty": 0,
+        "duplicatesRemoved": 0,
+        "languages": {
+          "en": 4,
+          "mixed": 2
+        },
+        "phiFindings": [],
+        "validJsonlRows": 6,
+        "invalidRows": 0,
+        "avgCharsPerRow": 329,
+        "leakageCount": 0
+      },
+      "createdAt": "2026-12-01T10:00:00Z",
+      "updatedAt": "2026-12-01T10:00:00Z"
+    },
+    {
+      "id": "ds-synthetic-ehr-smoke",
+      "name": "Synthetic EHR Test Fixtures (Software QA)",
+      "category": "synthetic_ehr",
+      "format": "extraction",
+      "source": "Synthetic Generator",
+      "provenance": "100% synthetic cases created for MEDICO-DOC and Workflow Simulator QA only.",
+      "license": "CC0 Synthetic Test Data",
+      "containsPatientData": false,
+      "consentVerified": true,
+      "deidentified": true,
+      "legalReviewApproved": true,
+      "domain": "modern_medicine",
+      "currentVersion": "1.0.0",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "createdAt": "2026-12-02T10:00:00Z",
+          "rowCount": 3,
+          "trainCount": 2,
+          "valCount": 1,
+          "testCount": 0,
+          "checksum": "a887f1d13a2f605c",
+          "notes": "Synthetic test EHR records — not for production clinical training."
+        }
+      ],
+      "records": [
+        {
+          "case_id": "SYN-EHR-001",
+          "note": "Synthetic test case: 54yo adult, T2DM x 6 yrs, HTN x 4 yrs. Meds: Metformin 500mg BD, Telmisartan 40mg OD, Crocin SOS. No known drug allergies. Recent labs: HbA1c 7.1%, Creatinine 0.9 mg/dL, BP 136/84 mmHg.",
+          "_lang": "en"
+        },
+        {
+          "case_id": "SYN-EHR-002",
+          "note": "Synthetic test case: 62yo adult on Warfarin 5mg OD for AF. Reports self-medicating Ibuprofen 400mg for knee pain and taking Ashwagandha churna nightly. Needs medication safety review.",
+          "_lang": "en"
+        },
+        {
+          "case_id": "SYN-EHR-003",
+          "note": "Synthetic Hindi note: 38 वर्ष, 3 दिन से तेज बुखार और शरीर में दर्द। रोगी ने Dolo 650 और Combiflam ली। डेंगू क्षेत्र में निवास। प्लेटलेट जांच लंबित।",
+          "_lang": "mixed"
+        }
+      ],
+      "splits": {
+        "train": [
+          {
+            "case_id": "SYN-EHR-003",
+            "note": "Synthetic Hindi note: 38 वर्ष, 3 दिन से तेज बुखार और शरीर में दर्द। रोगी ने Dolo 650 और Combiflam ली। डेंगू क्षेत्र में निवास। प्लेटलेट जांच लंबित।",
+            "_lang": "mixed"
+          },
+          {
+            "case_id": "SYN-EHR-002",
+            "note": "Synthetic test case: 62yo adult on Warfarin 5mg OD for AF. Reports self-medicating Ibuprofen 400mg for knee pain and taking Ashwagandha churna nightly. Needs medication safety review.",
+            "_lang": "en"
+          }
+        ],
+        "val": [
+          {
+            "case_id": "SYN-EHR-001",
+            "note": "Synthetic test case: 54yo adult, T2DM x 6 yrs, HTN x 4 yrs. Meds: Metformin 500mg BD, Telmisartan 40mg OD, Crocin SOS. No known drug allergies. Recent labs: HbA1c 7.1%, Creatinine 0.9 mg/dL, BP 136/84 mmHg.",
+            "_lang": "en"
+          }
+        ],
+        "test": []
+      },
+      "qualityReport": {
+        "totalRows": 3,
+        "cleanedRows": 3,
+        "removedEmpty": 0,
+        "duplicatesRemoved": 0,
+        "languages": {
+          "en": 2,
+          "mixed": 1
+        },
+        "phiFindings": [],
+        "validJsonlRows": 3,
+        "invalidRows": 0,
+        "avgCharsPerRow": 191,
+        "leakageCount": 0
+      },
+      "createdAt": "2026-12-02T10:00:00Z",
+      "updatedAt": "2026-12-02T10:00:00Z"
+    }
+  ],
+  "architectures": [
+    {
+      "id": "arch-medico-lm-nano",
+      "name": "MEDICO-LM-Nano-Research",
+      "version": "0.2.0",
+      "track": "MEDICO-LM-Research",
+      "family": "decoder_only",
+      "vocabSize": 32000,
+      "hiddenSize": 512,
+      "numLayers": 8,
+      "numAttentionHeads": 8,
+      "numKeyValueHeads": 4,
+      "intermediateSize": 1408,
+      "contextLength": 2048,
+      "normalization": "RMSNorm",
+      "positionalEncoding": "RoPE",
+      "activation": "SwiGLU",
+      "tieEmbeddings": true,
+      "dropout": 0.05,
+      "notes": "Small from-scratch bilingual Transformer blueprint designed to fit comfortably on a single free Google Colab T4 (15 GB) GPU for tokenizer and pre-training pipeline research.",
+      "createdAt": "2026-12-01T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z"
+    },
+    {
+      "id": "arch-medico-doc-enc",
+      "name": "MEDICO-Doc-Encoder",
+      "version": "0.1.0",
+      "track": "MEDICO-LM-Research",
+      "family": "encoder_only",
+      "vocabSize": 32000,
+      "hiddenSize": 384,
+      "numLayers": 6,
+      "numAttentionHeads": 6,
+      "numKeyValueHeads": 6,
+      "intermediateSize": 1536,
+      "contextLength": 1024,
+      "normalization": "LayerNorm",
+      "positionalEncoding": "Learned",
+      "activation": "GELU",
+      "tieEmbeddings": true,
+      "dropout": 0.1,
+      "notes": "Compact bidirectional encoder architecture for prescription section classification and lab analyte entity tagging.",
+      "createdAt": "2026-12-02T10:00:00Z",
+      "updatedAt": "2026-12-02T10:00:00Z"
+    },
+    {
+      "id": "arch-medico-clinical-3b",
+      "name": "MEDICO-Clinical-3B-SFT",
+      "version": "0.1.0",
+      "track": "MEDICO-Clinical",
+      "family": "decoder_only",
+      "vocabSize": 64000,
+      "hiddenSize": 2560,
+      "numLayers": 24,
+      "numAttentionHeads": 20,
+      "numKeyValueHeads": 4,
+      "intermediateSize": 6912,
+      "contextLength": 8192,
+      "normalization": "RMSNorm",
+      "positionalEncoding": "RoPE",
+      "activation": "SwiGLU",
+      "tieEmbeddings": true,
+      "dropout": 0,
+      "notes": "Reference architecture sizing for licensed open-source foundation adaptation via LoRA/QLoRA supervised fine-tuning and MEDICO-RAG clinical grounding.",
+      "createdAt": "2026-12-03T11:00:00Z",
+      "updatedAt": "2026-12-03T11:00:00Z"
+    }
+  ],
+  "workers": [],
+  "trainingJobs": [],
+  "models": [
+    {
+      "id": "mdl-medico-lm-nano-bp",
+      "name": "MEDICO-LM-Nano-Research",
+      "version": "0.2.0-blueprint",
+      "track": "MEDICO-LM-Research",
+      "architectureId": "arch-medico-lm-nano",
+      "architectureVersion": "0.2.0",
+      "parameterCount": 39985664,
+      "tokenizerVersion": "bpe-en-hi-gu-v0.1",
+      "datasetVersions": [
+        "ds-medico-qa-bilingual-seed@1.0.0"
+      ],
+      "checkpoints": [],
+      "evaluationIds": [],
+      "license": "Proprietary Internal Research Draft",
+      "deploymentStatus": "blueprint_untrained",
+      "exportFormats": [
+        "pytorch"
+      ],
+      "createdAt": "2026-12-01T12:00:00Z",
+      "updatedAt": "2026-12-01T12:00:00Z"
+    },
+    {
+      "id": "mdl-medico-doc-enc-bp",
+      "name": "MEDICO-Doc-Encoder",
+      "version": "0.1.0-blueprint",
+      "track": "MEDICO-LM-Research",
+      "architectureId": "arch-medico-doc-enc",
+      "architectureVersion": "0.1.0",
+      "parameterCount": 23308800,
+      "tokenizerVersion": "bpe-en-hi-gu-v0.1",
+      "datasetVersions": [
+        "ds-synthetic-ehr-smoke@1.0.0"
+      ],
+      "checkpoints": [],
+      "evaluationIds": [],
+      "license": "Proprietary Internal Research Draft",
+      "deploymentStatus": "blueprint_untrained",
+      "exportFormats": [
+        "pytorch"
+      ],
+      "createdAt": "2026-12-02T12:00:00Z",
+      "updatedAt": "2026-12-02T12:00:00Z"
+    },
+    {
+      "id": "mdl-medico-clinical-3b-bp",
+      "name": "MEDICO-Clinical-3B-SFT",
+      "version": "0.1.0-blueprint",
+      "track": "MEDICO-Clinical",
+      "architectureId": "arch-medico-clinical-3b",
+      "architectureVersion": "0.1.0",
+      "parameterCount": 1815472640,
+      "tokenizerVersion": "pending-foundation-tokenizer",
+      "datasetVersions": [],
+      "checkpoints": [],
+      "evaluationIds": [],
+      "license": "Pending Licensed Foundation Selection",
+      "deploymentStatus": "blueprint_untrained",
+      "exportFormats": [
+        "hf",
+        "gguf",
+        "onnx"
+      ],
+      "createdAt": "2026-12-03T12:00:00Z",
+      "updatedAt": "2026-12-03T12:00:00Z"
+    }
+  ],
+  "evaluations": [],
+  "knowledgeChunks": [
+    {
+      "id": "kc-icmr-dm2-01",
+      "docTitle": "ICMR Guidelines for Management of Type 2 Diabetes",
+      "sourceRef": "ICMR Standard Treatment Workflows (2023 Rev 2)",
+      "domain": "modern_medicine",
+      "language": "en",
+      "version": "v2.1",
+      "text": "Metformin remains first-line pharmacotherapy for Type 2 Diabetes Mellitus in India alongside lifestyle modification. Monitor HbA1c every 3 months until glycemic target (<7.0% for most non-pregnant adults) is reached, and evaluate eGFR annually before dose adjustment. Avoid initiating if eGFR <30 mL/min/1.73m2.",
+      "createdAt": "2026-11-10T08:00:00Z"
+    },
+    {
+      "id": "kc-nfi-htn-02",
+      "docTitle": "MoHFW Standard Treatment Guidelines: Hypertension",
+      "sourceRef": "MoHFW India STG Hypertension v1.4",
+      "domain": "modern_medicine",
+      "language": "en",
+      "version": "v1.4",
+      "text": "ACE inhibitors (e.g. Ramipril) or ARBs (e.g. Telmisartan) and calcium channel blockers (Amlodipine) are core antihypertensive options. Monitor serum creatinine and potassium after initiating ACEi/ARB therapy. Avoid routine combination with NSAIDs (Ibuprofen, Diclofenac) due to acute kidney injury risk.",
+      "createdAt": "2026-11-12T08:00:00Z"
+    },
+    {
+      "id": "kc-icmr-amr-03",
+      "docTitle": "ICMR Antimicrobial Stewardship & Viral Fever Triage",
+      "sourceRef": "ICMR AMSP Reference v3.0",
+      "domain": "modern_medicine",
+      "language": "en",
+      "version": "v3.0",
+      "text": "Acute undifferentiated febrile illness under 5 days requires clinical evaluation for endemic causes in India (dengue, malaria, typhoid, viral respiratory illness). Empiric antibiotics should not be issued for uncomplicated viral upper respiratory symptoms. Avoid NSAIDs when dengue is not yet ruled out due to hemorrhagic risk.",
+      "createdAt": "2026-11-15T08:00:00Z"
+    },
+    {
+      "id": "kc-hi-fever-04",
+      "docTitle": "बुखार और दर्द निवारक सावधानियां (रोगी शिक्षा संदर्भ)",
+      "sourceRef": "MedlinePlus Hindi / MoHFW Patient Guidance v1.0",
+      "domain": "modern_medicine",
+      "language": "hi",
+      "version": "v1.0",
+      "text": "बुखार आने पर पर्याप्त तरल पदार्थ लें और केवल चिकित्सक की सलाह से पेरासिटामोल लें। एक साथ दो दवाइयों में पेरासिटामोल (जैसे Crocin और Dolo) होने से लीवर को नुकसान हो सकता है। लगातार तेज बुखार, सांस लेने में तकलीफ या चक्कर आने पर तुरंत डॉक्टर से संपर्क करें।",
+      "createdAt": "2026-11-18T08:00:00Z"
+    },
+    {
+      "id": "kc-ayur-ashwa-05",
+      "docTitle": "Ashwagandha (Withania somnifera) Classical Monograph",
+      "sourceRef": "Ayurvedic Pharmacopoeia of India (API) Part I, Vol I",
+      "domain": "ayurveda",
+      "language": "en",
+      "version": "v1.0",
+      "text": "Classical Ayurveda describes Ashwagandha root as Rasayana and Balya, traditionally indicated in stress adaptation and convalescence. For integrative safety, patients concurrently taking thyroid hormone, sedatives, or anticoagulants (e.g. Warfarin) require physician supervision and close monitoring. Kept distinct from modern allopathic prescribing guidelines.",
+      "createdAt": "2026-11-20T08:00:00Z"
+    },
+    {
+      "id": "kc-ayur-haldi-06",
+      "docTitle": "Haridra / Turmeric (Curcuma longa) Safety Profile",
+      "sourceRef": "Ayurvedic Pharmacopoeia of India & NCCIH Clinical Summary",
+      "domain": "ayurveda",
+      "language": "en",
+      "version": "v1.0",
+      "text": "Haridra is widely used in traditional formulations for digestive and inflammatory balance. While culinary quantities are generally well tolerated, concentrated curcumin supplements may potentiate antiplatelet or anticoagulant drugs such as Warfarin and Aspirin.",
+      "createdAt": "2026-11-21T08:00:00Z"
+    }
+  ],
+  "apiKeys": [],
+  "apiRequestLogs": [],
+  "deployments": [
+    {
+      "id": "dep-drug-check",
+      "endpoint": "/api/v1/drug/check",
+      "engineName": "MEDICO-DRUG (Deterministic)",
+      "activeModelId": "deterministic-rules-v1",
+      "activeModelVersion": "1.0.0",
+      "environment": "staging",
+      "rateLimitPerMin": 60,
+      "status": "active",
+      "updatedAt": "2026-12-01T12:00:00Z"
+    },
+    {
+      "id": "dep-knowledge-search",
+      "endpoint": "/api/v1/knowledge/search",
+      "engineName": "MEDICO-RAG (BM25 Hybrid)",
+      "activeModelId": "bm25-index-v1",
+      "activeModelVersion": "1.0.0",
+      "environment": "staging",
+      "rateLimitPerMin": 60,
+      "status": "active",
+      "updatedAt": "2026-12-01T12:00:00Z"
+    },
+    {
+      "id": "dep-medical-chat",
+      "endpoint": "/api/v1/medical-chat",
+      "engineName": "MEDICO-LM",
+      "activeModelId": "mdl-medico-lm-nano-bp",
+      "activeModelVersion": "0.2.0-blueprint",
+      "environment": "production",
+      "rateLimitPerMin": 30,
+      "status": "gated",
+      "updatedAt": "2026-12-01T12:00:00Z"
+    },
+    {
+      "id": "dep-doc-analyze",
+      "endpoint": "/api/v1/document/analyze",
+      "engineName": "MEDICO-DOC",
+      "activeModelId": "mdl-medico-doc-enc-bp",
+      "activeModelVersion": "0.1.0-blueprint",
+      "environment": "staging",
+      "rateLimitPerMin": 30,
+      "status": "gated",
+      "updatedAt": "2026-12-01T12:00:00Z"
+    },
+    {
+      "id": "dep-history-gen",
+      "endpoint": "/api/v1/history/generate",
+      "engineName": "MEDICO-HISTORY",
+      "activeModelId": "mdl-medico-clinical-3b-bp",
+      "activeModelVersion": "0.1.0-blueprint",
+      "environment": "staging",
+      "rateLimitPerMin": 30,
+      "status": "gated",
+      "updatedAt": "2026-12-01T12:00:00Z"
+    },
+    {
+      "id": "dep-clinical-summary",
+      "endpoint": "/api/v1/clinical/summary",
+      "engineName": "MEDICO-CLINICAL",
+      "activeModelId": "mdl-medico-clinical-3b-bp",
+      "activeModelVersion": "0.1.0-blueprint",
+      "environment": "production",
+      "rateLimitPerMin": 20,
+      "status": "gated",
+      "updatedAt": "2026-12-01T12:00:00Z"
+    }
+  ],
+  "auditLogs": [
+    {
+      "id": "aud-boot-1",
+      "timestamp": "2026-12-27T08:00:59.690Z",
+      "actor": "system",
+      "role": "system",
+      "action": "FOUNDRY_INITIALIZED",
+      "resource": "control-plane",
+      "details": "Initialized persistent store with 11 agents, 3 Transformer blueprints, 2 synthetic datasets, 0 connected GPU workers.",
+      "severity": "info"
+    }
+  ],
+  "security": {
+    "enforcePatientConsentGate": true,
+    "blockUnverifiedDeploys": true,
+    "requireApprovalForTraining": true,
+    "retentionDays": 90,
+    "encryptionAtRestNote": "OS/volume-level encryption required in production Cloud Run + Cloud Storage.",
+    "encryptionInTransitNote": "TLS 1.3 enforced at platform ingress.",
+    "ayurvedaDomainSeparationStrict": true
+  },
+  "recentErrors": []
+}

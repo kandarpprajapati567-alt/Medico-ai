@@ -5,6 +5,7 @@ export type ModuleId =
   | 'model-architecture'
   | 'training-studio'
   | 'model-registry'
+  | 'inference-studio'
   | 'medical-engines'
   | 'experiment-lab'
   | 'workflow-simulator'
@@ -184,6 +185,8 @@ export interface MedicalDataset {
 export type ModelTrack = 'MEDICO-LM-Research' | 'MEDICO-Clinical';
 export type ArchitectureFamily = 'decoder_only' | 'encoder_only' | 'encoder_decoder';
 
+export type AttentionMechanism = 'causal_sdpa' | 'manual_causal';
+
 export interface TransformerConfig {
   id: string;
   name: string;
@@ -200,11 +203,46 @@ export interface TransformerConfig {
   normalization: 'RMSNorm' | 'LayerNorm';
   positionalEncoding: 'RoPE' | 'Learned' | 'ALiBi' | 'Sinusoidal';
   activation: 'SwiGLU' | 'GELU' | 'SiLU';
+  attentionMechanism?: AttentionMechanism;
   tieEmbeddings: boolean;
   dropout: number;
   notes: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface BpeMergeRule {
+  a: string;
+  b: string;
+  merged: string;
+  frequency: number;
+}
+
+export interface SavedTokenizer {
+  id: string;
+  name: string;
+  version: string;
+  specialTokens: string[];
+  vocab: string[];
+  tokenToId: Record<string, number>;
+  merges: BpeMergeRule[];
+  trainedOnChars: number;
+  languages: string[];
+  corpusChecksum?: string;
+  createdAt: string;
+}
+
+export interface TokenizerSummary {
+  id: string;
+  name: string;
+  version: string;
+  vocabSize: number;
+  mergeCount: number;
+  specialTokens: string[];
+  trainedOnChars: number;
+  languages: string[];
+  corpusChecksum?: string;
+  createdAt: string;
 }
 
 export interface ArchitectureEstimates {
@@ -223,6 +261,7 @@ export interface ArchitectureEstimates {
   kvCacheFp16MbAtFullCtx: number;
   estimatedFlopsPerToken: number;
   isValidHeadDivisibility: boolean;
+  validationErrors: string[];
   warnings: string[];
 }
 
@@ -231,6 +270,7 @@ export interface GpuWorker {
   name: string;
   provider: 'colab' | 'remote_pytorch' | 'cloud_gpu' | 'local';
   gpuModel: string;
+  deviceType?: 'cuda' | 'mps' | 'cpu' | 'unknown';
   vramTotalGb: number;
   vramUsedGb: number;
   gpuUtilizationPct: number;
@@ -255,10 +295,15 @@ export interface TrainingMetricPoint {
   step: number;
   epoch: number;
   trainLoss: number;
-  valLoss?: number;
+  valLoss?: number | null;
+  perplexity?: number | null;
   learningRate: number;
   gpuUtilPct?: number;
   vramUsedGb?: number;
+  tokensProcessed?: number;
+  throughputTokPerSec?: number;
+  durationSec?: number;
+  actualDevice?: string;
   timestamp: string;
 }
 
@@ -267,10 +312,17 @@ export interface ModelCheckpoint {
   jobId: string;
   step: number;
   epoch: number;
-  valLoss?: number;
+  trainLoss?: number;
+  valLoss?: number | null;
+  perplexity?: number | null;
   sha256: string;
+  workerReportedSha256?: string;
+  serverComputedSha256?: string;
+  checksumVerifiedByServer?: boolean;
+  hasWeightsArtifact?: boolean;
   sizeMb: number;
   storageUri: string;
+  manifestUri?: string;
   format: 'pytorch_pt' | 'safetensors' | 'gguf' | 'onnx' | 'hf_dir';
   verified: boolean;
   createdAt: string;
@@ -282,9 +334,13 @@ export interface TrainingJob {
   mode: TrainingMode;
   architectureId: string;
   architectureVersion: string;
+  tokenizerId?: string;
+  tokenizerVersion?: string;
   datasetId: string;
   datasetVersion: string;
+  resumeCheckpointId?: string;
   workerId?: string;
+  actualDevice?: string;
   hyperparameters: {
     batchSize: number;
     learningRate: number;
@@ -293,6 +349,7 @@ export interface TrainingJob {
     weightDecay: number;
     contextLength: number;
     gradientAccumulation: number;
+    gradientClip?: number;
     mixedPrecision: 'fp32' | 'fp16' | 'bf16';
     checkpointInterval: number;
     loraRank?: number;
@@ -302,6 +359,10 @@ export interface TrainingJob {
   progressPct: number;
   currentStep: number;
   totalSteps: number;
+  tokensProcessed?: number;
+  durationSec?: number;
+  validationAvailable?: boolean;
+  validationNote?: string;
   metrics: TrainingMetricPoint[];
   checkpoints: ModelCheckpoint[];
   logs: { timestamp: string; level: 'info' | 'warn' | 'error'; message: string }[];
@@ -320,6 +381,7 @@ export interface ModelRegistryEntry {
   track: ModelTrack;
   architectureId: string;
   architectureVersion: string;
+  tokenizerId?: string;
   parameterCount: number;
   tokenizerVersion: string;
   datasetVersions: string[];
@@ -334,6 +396,32 @@ export interface ModelRegistryEntry {
   quantizationNote?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface InferenceRequest {
+  id: string;
+  modelId: string;
+  modelName: string;
+  checkpointId: string;
+  workerId?: string;
+  prompt: string;
+  parameters: {
+    temperature: number;
+    topK: number;
+    topP: number;
+    maxNewTokens: number;
+  };
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  outputText?: string;
+  promptTokens?: number;
+  generatedTokens?: number;
+  tokensPerSec?: number;
+  latencyMs?: number;
+  actualDevice?: string;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
 }
 
 export interface EvaluationCheckResult {
@@ -475,8 +563,10 @@ export interface DashboardSnapshot {
   workers: GpuWorker[];
   trainingJobs: TrainingJob[];
   architectures: TransformerConfig[];
+  tokenizers: TokenizerSummary[];
   datasets: Omit<MedicalDataset, 'records' | 'splits'>[];
   models: ModelRegistryEntry[];
+  inferenceRequests: InferenceRequest[];
   evaluations: EvaluationRun[];
   deployments: DeploymentTarget[];
   recentAudit: AuditLogEntry[];

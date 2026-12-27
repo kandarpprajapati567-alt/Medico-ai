@@ -3,12 +3,9 @@
  * English, Hindi (Devanagari), and Gujarati scripts using UTF-8 byte safety / Unicode grapheme awareness.
  */
 
-export interface BpeMergeRule {
-  a: string;
-  b: string;
-  merged: string;
-  frequency: number;
-}
+import type { BpeMergeRule } from '../types/foundry';
+
+export type { BpeMergeRule };
 
 export interface TrainedTokenizer {
   id: string;
@@ -19,6 +16,14 @@ export interface TrainedTokenizer {
   merges: BpeMergeRule[];
   trainedOnChars: number;
   createdAt: string;
+}
+
+export interface ContextWindowEncoding {
+  inputIds: number[];
+  attentionMask: number[];
+  truncated: boolean;
+  paddedCount: number;
+  originalLength: number;
 }
 
 export interface TokenPiece {
@@ -233,6 +238,140 @@ export function encodeWithTokenizer(text: string, tokenizer: TrainedTokenizer): 
     unknownCount,
     scriptCounts,
     decoded,
+  };
+}
+
+export function decodeTokenIds(
+  tokenIds: number[],
+  tokenizer: TrainedTokenizer,
+  skipSpecialTokens = true
+): string {
+  const specials = new Set(tokenizer.specialTokens);
+  const parts: string[] = [];
+  for (const id of tokenIds) {
+    const tok = tokenizer.vocab[id];
+    if (!tok) continue;
+    if (skipSpecialTokens && specials.has(tok)) continue;
+    parts.push(tok);
+  }
+  return parts.join('').replace(/▁/g, ' ').replace(/^\s/, '');
+}
+
+export function encodeWithContextWindow(
+  text: string,
+  tokenizer: TrainedTokenizer,
+  options: {
+    maxLength: number;
+    pad?: boolean;
+    truncate?: boolean;
+    addBos?: boolean;
+    addEos?: boolean;
+  }
+): ContextWindowEncoding {
+  const { maxLength, pad = true, truncate = true, addBos = true, addEos = true } = options;
+  if (!Number.isInteger(maxLength) || maxLength < 4) {
+    throw new Error(`maxLength must be an integer >= 4, got ${maxLength}`);
+  }
+  const padId = tokenizer.tokenToId['<pad>'] ?? 0;
+  const bosId = tokenizer.tokenToId['<bos>'] ?? 1;
+  const eosId = tokenizer.tokenToId['<eos>'] ?? 2;
+
+  const base = encodeWithTokenizer(text, tokenizer).tokenIds;
+  const ids: number[] = [];
+  if (addBos) ids.push(bosId);
+  ids.push(...base);
+  if (addEos) ids.push(eosId);
+
+  const originalLength = ids.length;
+  let truncated = false;
+  let finalIds = ids;
+
+  if (finalIds.length > maxLength && truncate) {
+    finalIds = finalIds.slice(0, maxLength);
+    if (addEos) {
+      finalIds[maxLength - 1] = eosId;
+    }
+    truncated = true;
+  }
+
+  const attentionMask = finalIds.map(() => 1);
+  let paddedCount = 0;
+
+  if (pad && finalIds.length < maxLength) {
+    paddedCount = maxLength - finalIds.length;
+    for (let i = 0; i < paddedCount; i++) {
+      finalIds.push(padId);
+      attentionMask.push(0);
+    }
+  }
+
+  return {
+    inputIds: finalIds,
+    attentionMask,
+    truncated,
+    paddedCount,
+    originalLength,
+  };
+}
+
+export function estimateTokenCount(text: string, tokenizer: TrainedTokenizer): number {
+  if (!text || !text.trim()) return 0;
+  return encodeWithTokenizer(text, tokenizer).tokenCount;
+}
+
+export function serializeTokenizer(tokenizer: TrainedTokenizer): string {
+  return JSON.stringify(
+    {
+      format: 'medico_bpe_v1',
+      id: tokenizer.id,
+      name: tokenizer.name,
+      specialTokens: tokenizer.specialTokens,
+      vocab: tokenizer.vocab,
+      tokenToId: tokenizer.tokenToId,
+      merges: tokenizer.merges,
+      trainedOnChars: tokenizer.trainedOnChars,
+      createdAt: tokenizer.createdAt,
+    },
+    null,
+    2
+  );
+}
+
+export function deserializeTokenizer(raw: string | Record<string, unknown>): TrainedTokenizer {
+  const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Partial<TrainedTokenizer> & {
+    format?: string;
+  };
+  if (!Array.isArray(parsed.vocab) || parsed.vocab.length < 4) {
+    throw new Error('Invalid tokenizer: vocab must be an array with at least 4 entries.');
+  }
+  if (!Array.isArray(parsed.specialTokens) || parsed.specialTokens.length === 0) {
+    throw new Error('Invalid tokenizer: specialTokens array is required.');
+  }
+  if (!Array.isArray(parsed.merges)) {
+    throw new Error('Invalid tokenizer: merges must be an array.');
+  }
+  if (!parsed.tokenToId || typeof parsed.tokenToId !== 'object') {
+    throw new Error('Invalid tokenizer: tokenToId mapping is required.');
+  }
+  // Verify bidirectional consistency for declared vocab entries
+  for (let i = 0; i < parsed.vocab.length; i++) {
+    const tok = parsed.vocab[i];
+    if (typeof tok !== 'string') {
+      throw new Error(`Invalid tokenizer: vocab entry at index ${i} is not a string.`);
+    }
+    if (parsed.tokenToId[tok] !== i) {
+      throw new Error(`Invalid tokenizer: tokenToId mismatch for "${tok}" (expected ${i}).`);
+    }
+  }
+  return {
+    id: typeof parsed.id === 'string' ? parsed.id : `tok-${Date.now()}`,
+    name: typeof parsed.name === 'string' ? parsed.name : 'Loaded BPE Tokenizer',
+    specialTokens: parsed.specialTokens,
+    vocab: parsed.vocab,
+    tokenToId: parsed.tokenToId,
+    merges: parsed.merges,
+    trainedOnChars: typeof parsed.trainedOnChars === 'number' ? parsed.trainedOnChars : 0,
+    createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date().toISOString(),
   };
 }
 

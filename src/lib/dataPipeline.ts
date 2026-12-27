@@ -1,4 +1,5 @@
 import type { DatasetFormat, DatasetQualityReport } from '../types/foundry';
+import { encodeWithTokenizer, type TrainedTokenizer } from './tokenizer';
 
 /**
  * Pure medical dataset engineering pipeline:
@@ -316,4 +317,134 @@ export function computeSimpleChecksum(content: string): string {
   h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+}
+
+export function recordToTrainingText(row: Record<string, unknown>): string {
+  if (typeof row.text === 'string' && row.text.trim()) return row.text.trim();
+  const parts: string[] = [];
+  if (typeof row.instruction === 'string' && row.instruction.trim()) parts.push(`Instruction: ${row.instruction.trim()}`);
+  if (typeof row.question === 'string' && row.question.trim()) parts.push(`Question: ${row.question.trim()}`);
+  if (typeof row.input === 'string' && row.input.trim()) parts.push(`Input: ${row.input.trim()}`);
+  if (typeof row.output === 'string' && row.output.trim()) parts.push(`Response: ${row.output.trim()}`);
+  if (typeof row.answer === 'string' && row.answer.trim()) parts.push(`Answer: ${row.answer.trim()}`);
+  if (typeof row.response === 'string' && row.response.trim()) parts.push(`Response: ${row.response.trim()}`);
+  if (parts.length > 0) return parts.join('\n');
+  const fallback = Object.entries(row)
+    .filter(([k, v]) => !k.startsWith('_') && typeof v === 'string' && v.trim().length > 0)
+    .map(([k, v]) => `${k}: ${(v as string).trim()}`)
+    .join('\n');
+  return fallback;
+}
+
+export interface DatasetTokenStats {
+  rowCount: number;
+  totalTokens: number;
+  avgTokensPerRow: number;
+  minTokens: number;
+  maxTokens: number;
+  unknownTokens: number;
+  unknownRatePct: number;
+}
+
+export function estimateDatasetTokens(
+  rows: Record<string, unknown>[],
+  tokenizer: TrainedTokenizer
+): DatasetTokenStats {
+  if (rows.length === 0) {
+    return {
+      rowCount: 0,
+      totalTokens: 0,
+      avgTokensPerRow: 0,
+      minTokens: 0,
+      maxTokens: 0,
+      unknownTokens: 0,
+      unknownRatePct: 0,
+    };
+  }
+  let totalTokens = 0;
+  let unknownTokens = 0;
+  let minTokens = Infinity;
+  let maxTokens = 0;
+
+  for (const row of rows) {
+    const text = recordToTrainingText(row);
+    if (!text) continue;
+    const res = encodeWithTokenizer(text, tokenizer);
+    totalTokens += res.tokenCount;
+    unknownTokens += res.unknownCount;
+    if (res.tokenCount < minTokens) minTokens = res.tokenCount;
+    if (res.tokenCount > maxTokens) maxTokens = res.tokenCount;
+  }
+
+  const counted = totalTokens > 0 ? rows.length : 0;
+  return {
+    rowCount: rows.length,
+    totalTokens,
+    avgTokensPerRow: counted > 0 ? Number((totalTokens / counted).toFixed(1)) : 0,
+    minTokens: minTokens === Infinity ? 0 : minTokens,
+    maxTokens,
+    unknownTokens,
+    unknownRatePct: totalTokens > 0 ? Number(((unknownTokens / totalTokens) * 100).toFixed(2)) : 0,
+  };
+}
+
+export interface TrainingReadinessReport {
+  ready: boolean;
+  errors: string[];
+  warnings: string[];
+  trainTokens: DatasetTokenStats;
+  valTokens: DatasetTokenStats;
+  validationAvailable: boolean;
+}
+
+export function validateDatasetForTraining(
+  trainRows: Record<string, unknown>[],
+  valRows: Record<string, unknown>[],
+  contextLength: number,
+  tokenizer: TrainedTokenizer,
+  minTrainTokens = 32
+): TrainingReadinessReport {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  if (!Array.isArray(trainRows) || trainRows.length === 0) {
+    errors.push('Dataset training split is empty. Add valid medical text/QA records before starting training.');
+  }
+
+  const trainTokens = estimateDatasetTokens(trainRows, tokenizer);
+  const valTokens = estimateDatasetTokens(valRows, tokenizer);
+
+  if (trainRows.length > 0 && trainTokens.totalTokens < minTrainTokens) {
+    errors.push(
+      `Training split has only ${trainTokens.totalTokens} tokens with tokenizer "${tokenizer.name}" (minimum required: ${minTrainTokens}). Refusing to fabricate fallback text.`
+    );
+  }
+
+  if (trainTokens.unknownRatePct > 25) {
+    warnings.push(
+      `High unknown token rate (${trainTokens.unknownRatePct}%). Retrain the BPE tokenizer on this dataset's scripts/vocabulary.`
+    );
+  }
+
+  const validationAvailable = valRows.length > 0 && valTokens.totalTokens >= 4;
+  if (!validationAvailable) {
+    warnings.push(
+      'Held-out validation split is empty or too small for independent val_loss/perplexity evaluation. Validation metrics will be reported as unavailable (null).'
+    );
+  }
+
+  if (trainTokens.maxTokens > contextLength) {
+    warnings.push(
+      `Longest training record (${trainTokens.maxTokens} tokens) exceeds context length (${contextLength}) and will be truncated.`
+    );
+  }
+
+  return {
+    ready: errors.length === 0,
+    errors,
+    warnings,
+    trainTokens,
+    valTokens,
+    validationAvailable,
+  };
 }
