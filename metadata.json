@@ -1,0 +1,6 @@
+{
+  "name": "MEDICO AI Foundry",
+  "description": "India-focused medical AI research, multi-agent orchestration, dataset engineering, neural network architecture lab, and remote GPU training control plane.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
