@@ -114,6 +114,86 @@ export function requireAdminOrSetupCheck(req: Request, res: Response, next: Next
   next();
 }
 
+export function getEnvWorkerToken(): string | null {
+  const val = process.env.FOUNDRY_WORKER_TOKEN?.trim();
+  return val && val.length > 0 ? val : null;
+}
+
+export function isWorkerAuthConfigured(): boolean {
+  if (getEnvWorkerToken()) return true;
+  const store = getStore();
+  return store.apiKeys.some(
+    (k) => !k.revoked && (k.scopes.includes('worker') || k.scopes.includes('*') || k.scopes.includes('all'))
+  );
+}
+
+export function isLoopbackRequest(req: Request): boolean {
+  const raw = req.socket?.remoteAddress || req.ip || '';
+  const fwd = String(req.headers['x-forwarded-for'] || '').trim();
+  // Never treat forwarded external proxy traffic as local loopback
+  if (fwd) {
+    const firstHop = fwd.split(',')[0].trim();
+    return firstHop === '127.0.0.1' || firstHop === '::1' || firstHop === '::ffff:127.0.0.1';
+  }
+  return raw === '127.0.0.1' || raw === '::1' || raw === '::ffff:127.0.0.1';
+}
+
+function timingSafeStringMatch(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Protects machine-to-machine worker and artifact endpoints via HTTPS Bearer token
+ * (FOUNDRY_WORKER_TOKEN, a worker-scoped API key, or an active operator session).
+ * Never disables auth globally; remote non-loopback requests without valid credentials get HTTP 401.
+ */
+export function requireWorkerAuth(req: Request, res: Response, next: NextFunction) {
+  const bearer = extractBearerToken(req);
+
+  if (bearer) {
+    const envWorkerToken = getEnvWorkerToken();
+    if (envWorkerToken && timingSafeStringMatch(bearer, envWorkerToken)) {
+      next();
+      return;
+    }
+    const session = resolveSession(req);
+    if (session) {
+      (req as Request & { session?: AuthSession }).session = session;
+      next();
+      return;
+    }
+    const hashed = hashApiKey(bearer);
+    const keyRecord = getStore().apiKeys.find((k) => {
+      if (k.revoked) return false;
+      const scopeOk = k.scopes.includes('worker') || k.scopes.includes('*') || k.scopes.includes('all');
+      return scopeOk && timingSafeStringMatch(k.hashedKey, hashed);
+    });
+    if (keyRecord) {
+      next();
+      return;
+    }
+    res.status(401).json({
+      error: 'Invalid or revoked worker bearer credential.',
+      code: 'WORKER_AUTH_INVALID',
+    });
+    return;
+  }
+
+  // Allow strictly local loopback traffic ONLY when no worker token/key and no admin credential are configured.
+  if (!isWorkerAuthConfigured() && !isAdminClaimed() && isLoopbackRequest(req)) {
+    next();
+    return;
+  }
+
+  res.status(401).json({
+    error: 'Worker authentication required. Supply Authorization: Bearer <FOUNDRY_WORKER_TOKEN or worker API key>.',
+    code: 'WORKER_AUTH_REQUIRED',
+  });
+}
+
 export function claimFirstRunAdmin(name: string, email: string, password: string): AuthSession {
   const store = getStore();
   if (store.adminCredential?.hash || getEnvAdminPasscode()) {

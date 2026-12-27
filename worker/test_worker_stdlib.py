@@ -20,6 +20,7 @@ from medico_tokenizer import (
     load_tokenizer,
     parse_jsonl_rows,
     save_tokenizer,
+    verify_tokenizer_model_compatibility,
 )
 
 
@@ -131,6 +132,77 @@ class TestMedicoConfigValidation(unittest.TestCase):
         bad_encoder_causal = validate_config_dict({"family": "encoder_only", "attention_mechanism": "causal_sdpa", "vocab_size": 100, "hidden_size": 64, "num_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 4, "intermediate_size": 128, "context_length": 64})
         self.assertTrue(any("bidirectional" in e for e in bad_encoder_causal))
 
+    def test_refuses_silent_vocab_expansion_and_parses_camelcase_and_attention_rules(self):
+        with self.assertRaises(ValueError):
+            MedicoConfig.from_dict(
+                {"vocab_size": 100, "hidden_size": 64, "num_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 4, "intermediate_size": 128, "context_length": 64},
+                tokenizer_vocab_size=219,
+            )
+
+        nano = MedicoConfig.from_dict({
+            "family": "decoder_only",
+            "vocabSize": 32000,
+            "hiddenSize": 512,
+            "numLayers": 8,
+            "numAttentionHeads": 8,
+            "numKeyValueHeads": 4,
+            "intermediateSize": 1408,
+            "contextLength": 2048,
+        })
+        self.assertEqual(nano.num_layers, 8)
+        self.assertEqual(nano.vocab_size, 32000)
+        self.assertEqual(nano.attention_mechanism, "causal_sdpa")
+        self.assertEqual(nano.validate(), [])
+
+        enc = MedicoConfig.from_dict({
+            "family": "encoder_only",
+            "vocabSize": 256,
+            "hiddenSize": 64,
+            "numLayers": 2,
+            "numAttentionHeads": 4,
+            "numKeyValueHeads": 4,
+            "intermediateSize": 128,
+            "contextLength": 64,
+        })
+        self.assertEqual(enc.attention_mechanism, "bidirectional_sdpa")
+        self.assertEqual(enc.validate(), [])
+
+        dec_bidir = MedicoConfig.from_dict({
+            "family": "decoder_only",
+            "attention_mechanism": "bidirectional_sdpa",
+            "vocabSize": 256,
+            "hiddenSize": 64,
+            "numLayers": 2,
+            "numAttentionHeads": 4,
+            "numKeyValueHeads": 4,
+            "intermediateSize": 128,
+            "contextLength": 64,
+        })
+        self.assertTrue(any("bidirectional_sdpa" in e for e in dec_bidir.validate()))
+
+    def test_verify_tokenizer_model_compatibility_bounds(self):
+        tok = make_sample_tokenizer()
+        for sample in ["fever 102 F", "रोगी को बुखार है"]:
+            ids = tok.encode(sample, add_bos=True, add_eos=True)
+            self.assertTrue(all(0 <= tid < tok.vocab_size for tid in ids))
+
+        exact = verify_tokenizer_model_compatibility(tok, tok.vocab_size, strict_exact=True)
+        self.assertTrue(exact["compatible"])
+        self.assertTrue(exact["exactVocabMatch"])
+
+        padded = verify_tokenizer_model_compatibility(tok, 32000, strict_exact=False)
+        self.assertTrue(padded["compatible"])
+        self.assertFalse(padded["exactVocabMatch"])
+        self.assertEqual(padded["unusedEmbeddingSlots"], 32000 - tok.vocab_size)
+
+        padded_strict = verify_tokenizer_model_compatibility(tok, 32000, strict_exact=True)
+        self.assertFalse(padded_strict["compatible"])
+
+        too_small = verify_tokenizer_model_compatibility(tok, max(16, tok.vocab_size - 5), strict_exact=False)
+        self.assertFalse(too_small["compatible"])
+        self.assertTrue(any("Refusing to silently resize" in e for e in too_small["errors"]))
+
 
 if __name__ == "__main__":
     unittest.main()
+

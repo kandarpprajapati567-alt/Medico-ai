@@ -495,19 +495,121 @@ function createInitialTokenizer(): SavedTokenizer {
   };
 }
 
+function createSmokeArchitecture(seedTokenizer: SavedTokenizer): TransformerConfig {
+  return {
+    id: 'arch-medico-smoke-seed',
+    name: 'MEDICO-LM-Smoke-Seed',
+    version: '0.1.0',
+    track: 'MEDICO-LM-Research',
+    family: 'decoder_only',
+    vocabSize: seedTokenizer.vocab.length, // Exact match to tok-medico-bpe-seed (219)
+    hiddenSize: 64,
+    numLayers: 2,
+    numAttentionHeads: 4,
+    numKeyValueHeads: 2,
+    intermediateSize: 192,
+    contextLength: 128,
+    normalization: 'RMSNorm',
+    positionalEncoding: 'RoPE',
+    activation: 'SwiGLU',
+    attentionMechanism: 'causal_sdpa',
+    tieEmbeddings: true,
+    dropout: 0.0,
+    notes: 'Minimal decoder-only smoke-test Transformer whose vocabSize exactly equals tok-medico-bpe-seed. Not for clinical modeling; used strictly to verify training, checkpoint upload, SHA-256, reload, and generation end to end.',
+    createdAt: '2026-12-27T00:00:00Z',
+    updatedAt: '2026-12-27T00:00:00Z',
+  };
+}
+
+function createSmokeModelEntry(arch: TransformerConfig, seedTokenizer: SavedTokenizer): ModelRegistryEntry {
+  const est = estimateTransformer(arch);
+  return {
+    id: 'mdl-medico-smoke-seed-bp',
+    name: arch.name,
+    version: `${arch.version}-blueprint`,
+    track: arch.track,
+    architectureId: arch.id,
+    architectureVersion: arch.version,
+    parameterCount: est.totalParams,
+    tokenizerId: seedTokenizer.id,
+    tokenizerVersion: `${seedTokenizer.name} v${seedTokenizer.version}`,
+    datasetVersions: ['ds-synthetic-nonmed-smoke@1.0.0'],
+    checkpoints: [],
+    evaluationIds: [],
+    license: 'Internal Smoke Test Fixture (Non-Clinical)',
+    deploymentStatus: 'blueprint_untrained',
+    exportFormats: ['pytorch'],
+    createdAt: '2026-12-27T00:00:00Z',
+    updatedAt: '2026-12-27T00:00:00Z',
+  };
+}
+
+function createSyntheticNonMedDataset(): MedicalDataset {
+  const nonMedRows = [
+    { text: 'The sky is blue on a clear sunny morning. Birds fly across the quiet park.' },
+    { text: 'A triangle has three straight sides and three angles that add up to 180 degrees.' },
+    { text: 'Water boils at 100 degrees Celsius at standard sea level pressure.' },
+    { text: 'आज सुबह मौसम साफ है और आसमान नीला दिखाई दे रहा है।' },
+    { text: 'एक सप्ताह में सात दिन होते हैं: सोमवार से रविवार तक।' },
+    { text: 'Fresh green leaves grow rapidly when sunlight and rain arrive in spring.' },
+    { text: 'Two plus two equals four, and ten divided by two equals five.' },
+    { text: 'किताबें पढ़ने से नई भाषा और विज्ञान सीखने में मदद मिलती है।' },
+    { text: 'The train arrives at platform three every morning at eight o clock.' },
+    { text: 'A square has four equal sides and four right angles.' },
+  ];
+  const { cleaned, report } = cleanDedupeAndAnalyze(nonMedRows, 0);
+  const splits = splitDatasetDeterministically(cleaned, 0.8, 0.2, 7);
+  report.leakageCount = splits.leakageCount;
+
+  return {
+    id: 'ds-synthetic-nonmed-smoke',
+    name: 'Synthetic Non-Medical Smoke Test Corpus',
+    category: 'terminology_coding',
+    format: 'jsonl',
+    source: 'Internal Synthetic Non-Medical Fixture',
+    provenance: '100% synthetic non-medical English/Hindi sentences strictly for GPU pipeline smoke tests. Zero clinical or patient data.',
+    license: 'CC0 Synthetic Test Data',
+    containsPatientData: false,
+    consentVerified: true,
+    deidentified: true,
+    legalReviewApproved: true,
+    domain: 'operations',
+    currentVersion: '1.0.0',
+    versions: [
+      {
+        version: '1.0.0',
+        createdAt: '2026-12-27T00:00:00Z',
+        rowCount: cleaned.length,
+        trainCount: splits.train.length,
+        valCount: splits.val.length,
+        testCount: splits.test.length,
+        checksum: computeSimpleChecksum(JSON.stringify(cleaned)),
+        notes: 'Tiny non-medical corpus for validating CUDA training, checkpoint upload, SHA-256, reload, and generation.',
+      },
+    ],
+    records: cleaned,
+    splits: { train: splits.train, val: splits.val, test: splits.test },
+    qualityReport: report,
+    createdAt: '2026-12-27T00:00:00Z',
+    updatedAt: '2026-12-27T00:00:00Z',
+  };
+}
+
 function createInitialStore(): FoundryStoreData {
-  const architectures = createInitialArchitectures();
   const seedTokenizer = createInitialTokenizer();
+  const smokeArch = createSmokeArchitecture(seedTokenizer);
+  const architectures = [...createInitialArchitectures(), smokeArch];
+  const datasets = [...createInitialDatasets(), createSyntheticNonMedDataset()];
   const nanoEst = estimateTransformer(architectures[0]);
   const encEst = estimateTransformer(architectures[1]);
   const clinEst = estimateTransformer(architectures[2]);
 
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     agents: createInitialAgents(),
     tasks: [],
     approvals: [],
-    datasets: createInitialDatasets(),
+    datasets,
     architectures,
     tokenizers: [seedTokenizer],
     workers: [], // HONEST: 0 fake GPUs connected at boot
@@ -568,6 +670,7 @@ function createInitialStore(): FoundryStoreData {
         createdAt: '2026-12-03T12:00:00Z',
         updatedAt: '2026-12-03T12:00:00Z',
       },
+      createSmokeModelEntry(smokeArch, seedTokenizer),
     ],
     evaluations: [],
     knowledgeChunks: SEED_KNOWLEDGE_CHUNKS,
@@ -681,14 +784,25 @@ export function getStore(): FoundryStoreData {
     try {
       const raw = fs.readFileSync(STORE_PATH, 'utf-8');
       const parsed = JSON.parse(raw) as FoundryStoreData;
-      // Backward-compatible hydration for v1 stores missing tokenizers/inferenceRequests
+      // Backward-compatible hydration for v1/v2 stores without altering existing records
       if (!Array.isArray(parsed.tokenizers) || parsed.tokenizers.length === 0) {
         parsed.tokenizers = [createInitialTokenizer()];
       }
       if (!Array.isArray(parsed.inferenceRequests)) {
         parsed.inferenceRequests = [];
       }
-      parsed.schemaVersion = 2;
+      const seedTok = parsed.tokenizers.find((t) => t.id === 'tok-medico-bpe-seed') ?? parsed.tokenizers[0];
+      if (!parsed.architectures.some((a) => a.id === 'arch-medico-smoke-seed')) {
+        const smokeArch = createSmokeArchitecture(seedTok);
+        parsed.architectures.push(smokeArch);
+        if (!parsed.models.some((m) => m.architectureId === smokeArch.id)) {
+          parsed.models.push(createSmokeModelEntry(smokeArch, seedTok));
+        }
+      }
+      if (!parsed.datasets.some((d) => d.id === 'ds-synthetic-nonmed-smoke')) {
+        parsed.datasets.push(createSyntheticNonMedDataset());
+      }
+      parsed.schemaVersion = 3;
       cachedStore = parsed;
       return cachedStore;
     } catch {

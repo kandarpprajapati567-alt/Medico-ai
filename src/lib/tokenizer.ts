@@ -375,6 +375,84 @@ export function deserializeTokenizer(raw: string | Record<string, unknown>): Tra
   };
 }
 
+export function verifyTokenizerModelCompatibility(
+  tokenizer: TrainedTokenizer,
+  modelVocabSize: number,
+  options?: { strictExact?: boolean }
+): {
+  compatible: boolean;
+  exactVocabMatch: boolean;
+  tokenizerVocabSize: number;
+  modelVocabSize: number;
+  unusedEmbeddingSlots: number;
+  specialTokenIds: Record<string, number>;
+  errors: string[];
+  warnings: string[];
+} {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const tokSize = tokenizer.vocab.length;
+  const requiredSpecials = ['<pad>', '<bos>', '<eos>', '<unk>'];
+  const specialTokenIds: Record<string, number> = {};
+
+  if (!Number.isInteger(modelVocabSize) || modelVocabSize < 16) {
+    errors.push(`Invalid modelVocabSize (${modelVocabSize}); must be an integer >= 16.`);
+  }
+
+  for (let i = 0; i < tokSize; i++) {
+    const tok = tokenizer.vocab[i];
+    if (tokenizer.tokenToId[tok] !== i) {
+      errors.push(`Tokenizer vocab/tokenToId mismatch at index ${i} for token "${tok}".`);
+      break;
+    }
+  }
+
+  for (const sp of requiredSpecials) {
+    const id = tokenizer.tokenToId[sp];
+    if (typeof id !== 'number' || !Number.isInteger(id)) {
+      errors.push(`Required special token ${sp} is missing from tokenizer.`);
+    } else {
+      specialTokenIds[sp] = id;
+      if (id < 0 || id >= modelVocabSize) {
+        errors.push(`Special token ${sp} (id=${id}) is outside model embedding bounds [0, ${modelVocabSize}).`);
+      }
+      if (id < 0 || id >= tokSize) {
+        errors.push(`Special token ${sp} (id=${id}) is outside tokenizer vocab bounds [0, ${tokSize}).`);
+      }
+    }
+  }
+
+  if (tokSize > modelVocabSize) {
+    errors.push(
+      `Tokenizer vocab size (${tokSize}) exceeds model embedding size (${modelVocabSize}). Refusing to silently resize model embeddings.`
+    );
+  }
+
+  const exactVocabMatch = tokSize === modelVocabSize;
+  const unusedEmbeddingSlots = Math.max(0, modelVocabSize - tokSize);
+
+  if (options?.strictExact && !exactVocabMatch) {
+    errors.push(
+      `Strict vocab equality required: tokenizer vocab size (${tokSize}) != model vocab size (${modelVocabSize}).`
+    );
+  } else if (!exactVocabMatch && tokSize < modelVocabSize) {
+    warnings.push(
+      `Padded embeddings: model vocab size (${modelVocabSize}) is larger than tokenizer vocab size (${tokSize}); ${unusedEmbeddingSlots} embedding rows are unused.`
+    );
+  }
+
+  return {
+    compatible: errors.length === 0,
+    exactVocabMatch,
+    tokenizerVocabSize: tokSize,
+    modelVocabSize,
+    unusedEmbeddingSlots,
+    specialTokenIds,
+    errors,
+    warnings,
+  };
+}
+
 export const DEFAULT_MULTILINGUAL_CORPUS = `
 Patient presents with persistent fever and dry cough for 4 days. Blood pressure 122/78 mmHg.
 Hemoglobin 13.4 g/dL, HbA1c 6.8%, Fasting blood glucose 128 mg/dL, Creatinine 0.9 mg/dL.

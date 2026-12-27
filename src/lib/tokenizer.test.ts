@@ -9,6 +9,7 @@ import {
   estimateTokenCount,
   serializeTokenizer,
   trainBpeTokenizer,
+  verifyTokenizerModelCompatibility,
 } from './tokenizer';
 
 test('trains BPE merges and roundtrips English + Hindi + Gujarati text', () => {
@@ -71,3 +72,46 @@ test('encodes with context window padding, truncation, and attention mask', () =
   assert.equal(truncated.inputIds[9], tok.tokenToId['<eos>']);
   assert.ok(estimateTokenCount(longText, tok) > 8);
 });
+
+test('verifies tokenizer/model compatibility and token ID embedding bounds', () => {
+  const tok = trainBpeTokenizer(DEFAULT_MULTILINGUAL_CORPUS, 60, 'Compat BPE');
+  const exactSize = tok.vocab.length;
+
+  // All encoded IDs across EN/HI/GU + special tokens must lie strictly in [0, exactSize)
+  const samples = [
+    'Patient fever 102 F, BP 122/78 mmHg.',
+    'रोगी को बुखार और सूखी खांसी है।',
+    'દર્દીને તાવ અને સૂકી ખાંસી છે.',
+    'Unknown symbols Ω § ¶',
+  ];
+  for (const s of samples) {
+    const win = encodeWithContextWindow(s, tok, { maxLength: 64, pad: true, truncate: true });
+    for (const id of win.inputIds) {
+      assert.ok(Number.isInteger(id) && id >= 0 && id < exactSize, `Token ID ${id} out of bounds [0, ${exactSize})`);
+    }
+  }
+
+  // Exact match passes even with strictExact
+  const exact = verifyTokenizerModelCompatibility(tok, exactSize, { strictExact: true });
+  assert.equal(exact.compatible, true);
+  assert.equal(exact.exactVocabMatch, true);
+  assert.equal(exact.unusedEmbeddingSlots, 0);
+  assert.deepEqual(exact.errors, []);
+
+  // Larger model vocab (e.g., 32000 research config) passes with warning, fails under strictExact
+  const padded = verifyTokenizerModelCompatibility(tok, 32000, { strictExact: false });
+  assert.equal(padded.compatible, true);
+  assert.equal(padded.exactVocabMatch, false);
+  assert.equal(padded.unusedEmbeddingSlots, 32000 - exactSize);
+  assert.ok(padded.warnings.some((w) => w.includes('Padded embeddings')));
+
+  const paddedStrict = verifyTokenizerModelCompatibility(tok, 32000, { strictExact: true });
+  assert.equal(paddedStrict.compatible, false);
+  assert.ok(paddedStrict.errors.some((e) => e.includes('Strict vocab equality')));
+
+  // Smaller model vocab fails loudly (refuses silent embedding resize)
+  const tooSmall = verifyTokenizerModelCompatibility(tok, Math.max(16, exactSize - 10), { strictExact: false });
+  assert.equal(tooSmall.compatible, false);
+  assert.ok(tooSmall.errors.some((e) => e.includes('Refusing to silently resize')));
+});
+

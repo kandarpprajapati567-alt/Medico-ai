@@ -7,8 +7,10 @@ import {
   getEnvAdminPasscode,
   hashApiKey,
   isAdminClaimed,
+  isWorkerAuthConfigured,
   loginOperator,
   requireOperator,
+  requireWorkerAuth,
   resolveSession,
   revokeSession,
 } from '../auth';
@@ -39,12 +41,21 @@ import {
   encodeWithTokenizer,
   serializeTokenizer,
   trainBpeTokenizer,
+  verifyTokenizerModelCompatibility,
   type TrainedTokenizer,
 } from '../../src/lib/tokenizer';
 import {
+  MAX_CHUNK_BYTES,
+  MAX_SINGLE_UPLOAD_BYTES,
+  MAX_TOTAL_UPLOAD_BYTES,
+  RECOMMENDED_CHUNK_BYTES,
+  finalizeChunkedUpload,
+  getChunkedUploadStatus,
+  initChunkedUpload,
   readCheckpointManifest,
   readCheckpointWeightsPath,
   saveCheckpointArtifact,
+  writeUploadChunk,
 } from '../artifacts';
 import { runDeterministicDrugCheck } from '../../src/lib/drugSafety';
 import { searchKnowledgeChunks } from '../../src/lib/ragEngine';
@@ -856,7 +867,60 @@ router.get('/architectures/:id/export', (req, res) => {
 // ---------------------------------------------------------------------------
 // Module E: Training Studio & Remote GPU Worker Protocol
 // ---------------------------------------------------------------------------
-router.post('/workers/register', (req, res) => {
+router.get('/workers/limits', requireWorkerAuth, (_req, res) => {
+  res.json({
+    maxSingleUploadBytes: MAX_SINGLE_UPLOAD_BYTES,
+    maxChunkBytes: MAX_CHUNK_BYTES,
+    recommendedChunkBytes: RECOMMENDED_CHUNK_BYTES,
+    maxTotalUploadBytes: MAX_TOTAL_UPLOAD_BYTES,
+    workerAuthConfigured: isWorkerAuthConfigured(),
+    chunkedUploadSupported: true,
+    hostingNote:
+      'Use chunked uploads (4 MB chunks) whenever checkpoint size exceeds 32 MB to stay safely within Cloud Run HTTP/1 request limits.',
+  });
+});
+
+router.post('/compatibility/check', (req, res) => {
+  try {
+    const body = z
+      .object({
+        architectureId: z.string().min(1),
+        tokenizerId: z.string().min(1),
+        strictExact: z.boolean().optional().default(false),
+      })
+      .parse(req.body);
+    const store = getStore();
+    const arch = store.architectures.find((a) => a.id === body.architectureId);
+    const tok = store.tokenizers.find((t) => t.id === body.tokenizerId);
+    if (!arch) {
+      res.status(404).json({ error: 'Architecture not found.' });
+      return;
+    }
+    if (!tok) {
+      res.status(404).json({ error: 'Tokenizer not found.' });
+      return;
+    }
+    const archErrors = validateTransformerConfig(arch);
+    const compat = verifyTokenizerModelCompatibility(toTrainedTokenizer(tok), arch.vocabSize, {
+      strictExact: body.strictExact,
+    });
+    res.json({
+      architectureId: arch.id,
+      architectureName: arch.name,
+      tokenizerId: tok.id,
+      tokenizerName: tok.name,
+      architectureValid: archErrors.length === 0,
+      architectureErrors: archErrors,
+      ...compat,
+      errors: [...archErrors, ...compat.errors],
+      compatible: archErrors.length === 0 && compat.compatible,
+    });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+router.post('/workers/register', requireWorkerAuth, (req, res) => {
   try {
     const body = z
       .object({
@@ -906,7 +970,7 @@ router.post('/workers/register', (req, res) => {
   }
 });
 
-router.post('/workers/:id/heartbeat', (req, res) => {
+router.post('/workers/:id/heartbeat', requireWorkerAuth, (req, res) => {
   try {
     const body = z
       .object({
@@ -938,7 +1002,7 @@ router.post('/workers/:id/heartbeat', (req, res) => {
   }
 });
 
-router.get('/workers/:id/next-job', (req, res) => {
+router.get('/workers/:id/next-job', requireWorkerAuth, (req, res) => {
   const workerId = req.params.id;
   const worker = getStore().workers.find((w) => w.id === workerId);
   if (!worker) {
@@ -1047,6 +1111,14 @@ router.post('/training/jobs', (req, res) => {
     }
     if (!tok) {
       res.status(400).json({ error: 'No saved BPE tokenizer available. Save a tokenizer in Model Architecture Lab first.' });
+      return;
+    }
+    const compat = verifyTokenizerModelCompatibility(toTrainedTokenizer(tok), arch.vocabSize);
+    if (!compat.compatible) {
+      res.status(400).json({
+        error: `Tokenizer/model incompatibility: ${compat.errors.join(' ')}`,
+        compatibility: compat,
+      });
       return;
     }
     if (
@@ -1163,7 +1235,7 @@ router.get('/training/jobs/:id/status', (req, res) => {
   res.json({ id: job.id, status: job.status, currentStep: job.currentStep, totalSteps: job.totalSteps });
 });
 
-router.post('/training/jobs/:id/fail', (req, res) => {
+router.post('/training/jobs/:id/fail', requireWorkerAuth, (req, res) => {
   const msg =
     typeof req.body?.errorMessage === 'string' && req.body.errorMessage.trim()
       ? req.body.errorMessage.trim().slice(0, 1000)
@@ -1192,7 +1264,7 @@ router.post('/training/jobs/:id/fail', (req, res) => {
   res.json(updated);
 });
 
-router.post('/training/jobs/:id/metrics', (req, res) => {
+router.post('/training/jobs/:id/metrics', requireWorkerAuth, (req, res) => {
   try {
     const body = z
       .object({
@@ -1255,8 +1327,182 @@ router.post('/training/jobs/:id/metrics', (req, res) => {
   }
 });
 
+// Resumable chunked upload protocol (keeps each request well under Cloud Run's 32 MB HTTP/1 limit)
+router.post('/training/jobs/:id/checkpoint/upload/init', requireWorkerAuth, (req, res) => {
+  try {
+    const job = getStore().trainingJobs.find((j) => j.id === req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Job not found.' });
+      return;
+    }
+    const body = z
+      .object({
+        uploadId: z.string().min(4).max(120).optional(),
+        step: z.number().int().min(1),
+        epoch: z.number().min(0),
+        format: z.enum(['pytorch_pt', 'safetensors', 'gguf', 'onnx', 'hf_dir']).default('pytorch_pt'),
+        totalBytes: z.number().int().positive(),
+        chunkSizeBytes: z.number().int().min(65536).max(MAX_CHUNK_BYTES).optional(),
+        workerSha256: z.string().min(16).max(128).optional(),
+        trainLoss: z.number().finite().optional(),
+        valLoss: z.number().finite().nullable().optional(),
+        perplexity: z.number().finite().nullable().optional(),
+      })
+      .parse(req.body);
+
+    const session = initChunkedUpload({
+      uploadId: body.uploadId,
+      jobId: job.id,
+      step: body.step,
+      epoch: body.epoch,
+      format: body.format,
+      totalBytes: body.totalBytes,
+      chunkSizeBytes: body.chunkSizeBytes,
+      workerReportedSha256: body.workerSha256,
+      trainLoss: body.trainLoss,
+      valLoss: body.valLoss ?? null,
+      perplexity: body.perplexity ?? null,
+    });
+    res.status(201).json(session);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to initialize chunked upload.' });
+  }
+});
+
+router.put('/training/jobs/:id/checkpoint/upload/:uploadId/chunk/:index', requireWorkerAuth, (req, res) => {
+  try {
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      res.status(400).json({ error: 'Chunk body must be non-empty application/octet-stream bytes.' });
+      return;
+    }
+    const chunkIndex = Number(req.params.index);
+    const chunkSha = req.headers['x-medico-chunk-sha256'] as string | undefined;
+    const status = getChunkedUploadStatus(req.params.uploadId);
+    if (status.session.jobId !== req.params.id) {
+      res.status(403).json({ error: 'Upload session does not belong to this training job.' });
+      return;
+    }
+    const result = writeUploadChunk({
+      uploadId: req.params.uploadId,
+      chunkIndex,
+      bytes: req.body,
+      chunkSha256: chunkSha,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Chunk upload failed.' });
+  }
+});
+
+router.get('/training/jobs/:id/checkpoint/upload/:uploadId/status', requireWorkerAuth, (req, res) => {
+  try {
+    const status = getChunkedUploadStatus(req.params.uploadId);
+    if (status.session.jobId !== req.params.id) {
+      res.status(403).json({ error: 'Upload session does not belong to this training job.' });
+      return;
+    }
+    res.json({
+      uploadId: status.session.uploadId,
+      totalBytes: status.session.totalBytes,
+      chunkSizeBytes: status.session.chunkSizeBytes,
+      totalChunks: status.session.totalChunks,
+      receivedChunks: status.receivedChunks,
+    });
+  } catch (err) {
+    res.status(404).json({ error: err instanceof Error ? err.message : 'Upload session not found.' });
+  }
+});
+
+router.post('/training/jobs/:id/checkpoint/upload/:uploadId/finalize', requireWorkerAuth, (req, res) => {
+  try {
+    const job = getStore().trainingJobs.find((j) => j.id === req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Job not found.' });
+      return;
+    }
+    const status = getChunkedUploadStatus(req.params.uploadId);
+    if (status.session.jobId !== job.id) {
+      res.status(403).json({ error: 'Upload session does not belong to this training job.' });
+      return;
+    }
+    const store = getStore();
+    const arch = store.architectures.find((a) => a.id === job.architectureId);
+    const tok = job.tokenizerId ? store.tokenizers.find((t) => t.id === job.tokenizerId) : undefined;
+    const ckptId = `ckpt-${job.id}-s${status.session.step}-${Date.now()}`;
+
+    const { session, manifest } = finalizeChunkedUpload({
+      uploadId: req.params.uploadId,
+      checkpointId: ckptId,
+      architectureConfig: arch ? serializeArchitectureForWorker(arch) : undefined,
+      tokenizer: tok ? { ...summarizeTokenizer(tok) } : undefined,
+      trainingConfig: job.hyperparameters,
+      datasetMeta: { datasetId: job.datasetId, datasetVersion: job.datasetVersion },
+      metrics: {
+        step: status.session.step,
+        epoch: status.session.epoch,
+        trainLoss: status.session.trainLoss,
+        valLoss: status.session.valLoss,
+        perplexity: status.session.perplexity,
+      },
+    });
+
+    const ckpt = mutateStore((draft) => {
+      const j = draft.trainingJobs.find((x) => x.id === job.id)!;
+      const entry = {
+        id: ckptId,
+        jobId: j.id,
+        step: session.step,
+        epoch: session.epoch,
+        trainLoss: session.trainLoss,
+        valLoss: session.valLoss,
+        perplexity: session.perplexity,
+        sha256: manifest.serverComputedSha256,
+        workerReportedSha256: manifest.workerReportedSha256,
+        serverComputedSha256: manifest.serverComputedSha256,
+        checksumVerifiedByServer: true,
+        hasWeightsArtifact: true,
+        sizeMb: Math.max(manifest.sizeMb, 0.0001),
+        storageUri: `/api/artifacts/checkpoints/${ckptId}`,
+        manifestUri: `/api/artifacts/checkpoints/${ckptId}/manifest`,
+        format: session.format,
+        verified: true,
+        createdAt: manifest.createdAt,
+      };
+      j.checkpoints.push(entry);
+      j.logs.push({
+        timestamp: entry.createdAt,
+        level: 'info',
+        message: `Chunked artifact finalized & server SHA-256 verified at step ${session.step}: ${entry.serverComputedSha256.slice(0, 12)}... (${manifest.sizeBytes} bytes across ${session.totalChunks} chunks).`,
+      });
+      const mdl = draft.models.find((m) => m.architectureId === j.architectureId);
+      if (mdl) {
+        mdl.checkpoints.unshift(entry);
+        mdl.trainingJobId = j.id;
+        mdl.tokenizerId = j.tokenizerId;
+        mdl.tokenizerVersion = j.tokenizerVersion ?? mdl.tokenizerVersion;
+        mdl.deploymentStatus = 'checkpoint_verified';
+        mdl.updatedAt = entry.createdAt;
+      }
+      appendAuditLog(
+        draft,
+        'worker',
+        'worker',
+        'CHECKPOINT_ARTIFACT_VERIFIED',
+        ckptId,
+        `chunked step=${session.step}, chunks=${session.totalChunks}, bytes=${manifest.sizeBytes}, sha256=${manifest.serverComputedSha256.slice(0, 16)}...`,
+        'info'
+      );
+      return entry;
+    }, 'training_updated');
+
+    res.status(201).json(ckpt);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to finalize chunked upload.' });
+  }
+});
+
 // Authoritative checkpoint upload: accepts raw octet-stream bytes OR JSON { dataBase64 } and computes SHA-256 server-side
-router.post('/training/jobs/:id/checkpoint/upload', (req, res) => {
+router.post('/training/jobs/:id/checkpoint/upload', requireWorkerAuth, (req, res) => {
   try {
     const job = getStore().trainingJobs.find((j) => j.id === req.params.id);
     if (!job) {
@@ -1396,7 +1642,7 @@ router.post('/training/jobs/:id/checkpoint/upload', (req, res) => {
 });
 
 // Legacy metadata-only checkpoint route: explicitly marks checksumVerifiedByServer=false & hasWeightsArtifact=false
-router.post('/training/jobs/:id/checkpoint', (req, res) => {
+router.post('/training/jobs/:id/checkpoint', requireWorkerAuth, (req, res) => {
   try {
     const body = z
       .object({
@@ -1450,7 +1696,7 @@ router.post('/training/jobs/:id/checkpoint', (req, res) => {
   }
 });
 
-router.post('/training/jobs/:id/complete', (req, res) => {
+router.post('/training/jobs/:id/complete', requireWorkerAuth, (req, res) => {
   const updated = mutateStore((draft) => {
     const job = draft.trainingJobs.find((j) => j.id === req.params.id);
     if (!job) return null;
@@ -1570,7 +1816,7 @@ router.post('/inference/requests', (req, res) => {
   }
 });
 
-router.get('/workers/:id/next-inference', (req, res) => {
+router.get('/workers/:id/next-inference', requireWorkerAuth, (req, res) => {
   const workerId = req.params.id;
   const worker = getStore().workers.find((w) => w.id === workerId);
   if (!worker) {
@@ -1589,7 +1835,7 @@ router.get('/workers/:id/next-inference', (req, res) => {
   res.json({ request: nextReq });
 });
 
-router.post('/inference/requests/:id/complete', (req, res) => {
+router.post('/inference/requests/:id/complete', requireWorkerAuth, (req, res) => {
   try {
     const body = z
       .object({
@@ -2264,24 +2510,24 @@ router.patch('/settings/security', (req, res) => {
   }
 });
 
-// Download real PyTorch / Colab worker bundle, artifacts & PostgreSQL schema
-router.get('/artifacts/worker-script', (_req, res) => {
+// Download real PyTorch / Colab worker bundle, artifacts & PostgreSQL schema (protected via requireWorkerAuth)
+router.get('/artifacts/worker-script', requireWorkerAuth, (_req, res) => {
   res.download('worker/medico_worker.py', 'medico_worker.py');
 });
 
-router.get('/artifacts/model-py', (_req, res) => {
+router.get('/artifacts/model-py', requireWorkerAuth, (_req, res) => {
   res.download('worker/medico_model.py', 'medico_model.py');
 });
 
-router.get('/artifacts/tokenizer-py', (_req, res) => {
+router.get('/artifacts/tokenizer-py', requireWorkerAuth, (_req, res) => {
   res.download('worker/medico_tokenizer.py', 'medico_tokenizer.py');
 });
 
-router.get('/artifacts/colab-notebook', (_req, res) => {
+router.get('/artifacts/colab-notebook', requireWorkerAuth, (_req, res) => {
   res.download('worker/MEDICO_AI_Foundry_Colab.ipynb', 'MEDICO_AI_Foundry_Colab.ipynb');
 });
 
-router.get('/artifacts/checkpoints/:id/manifest', (req, res) => {
+router.get('/artifacts/checkpoints/:id/manifest', requireWorkerAuth, (req, res) => {
   try {
     const manifest = readCheckpointManifest(req.params.id);
     if (!manifest) {
@@ -2294,7 +2540,7 @@ router.get('/artifacts/checkpoints/:id/manifest', (req, res) => {
   }
 });
 
-router.get('/artifacts/checkpoints/:id', (req, res) => {
+router.get('/artifacts/checkpoints/:id', requireWorkerAuth, (req, res) => {
   try {
     const manifest = readCheckpointManifest(req.params.id);
     if (!manifest) {

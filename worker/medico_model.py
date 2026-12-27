@@ -37,16 +37,23 @@ class MedicoConfig:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any], tokenizer_vocab_size: Optional[int] = None) -> "MedicoConfig":
-        """Accepts both snake_case (worker serialization) and camelCase (TS model config)."""
+        """Accepts both snake_case (worker serialization) and camelCase (TS model config).
+        Never silently resizes vocab_size; callers must check compatibility explicitly.
+        """
         def pick(*keys: str, default: Any = None) -> Any:
             for k in keys:
                 if k in data and data[k] is not None:
                     return data[k]
             return default
 
+        family = str(pick("family", default="decoder_only"))
         vocab_size = int(pick("vocab_size", "vocabSize", default=4096))
         if tokenizer_vocab_size is not None and tokenizer_vocab_size > vocab_size:
-            vocab_size = tokenizer_vocab_size
+            raise ValueError(
+                f"Tokenizer vocab_size ({tokenizer_vocab_size}) exceeds model vocab_size ({vocab_size}). "
+                "Refusing to silently resize model embeddings."
+            )
+        default_attn = "bidirectional_sdpa" if family == "encoder_only" else "causal_sdpa"
 
         cfg = cls(
             vocab_size=vocab_size,
@@ -59,10 +66,10 @@ class MedicoConfig:
             normalization=str(pick("normalization", "norm_type", default="RMSNorm")),
             positional_encoding=str(pick("positional_encoding", "positionalEncoding", default="RoPE")),
             activation=str(pick("activation", "hidden_act", default="SwiGLU")),
-            attention_mechanism=str(pick("attention_mechanism", "attentionMechanism", default="causal_sdpa")),
+            attention_mechanism=str(pick("attention_mechanism", "attentionMechanism", default=default_attn)),
             tie_embeddings=bool(pick("tie_embeddings", "tieEmbeddings", "tie_word_embeddings", default=True)),
             dropout=float(pick("dropout", default=0.05)),
-            family=str(pick("family", default="decoder_only")),
+            family=family,
             norm_eps=float(pick("norm_eps", default=1e-6)),
             name=str(pick("name", default="MEDICO-Transformer")),
             version=str(pick("version", default="0.1.0")),
@@ -99,6 +106,8 @@ def validate_config_dict(cfg: Dict[str, Any]) -> List[str]:
         errors.append("encoder_decoder training is not implemented in MedicoTransformer; use decoder_only.")
     if family == "encoder_only" and attn_mech == "causal_sdpa":
         errors.append("encoder_only requires bidirectional attention and is incompatible with causal_sdpa.")
+    if family == "decoder_only" and attn_mech == "bidirectional_sdpa":
+        errors.append("decoder_only causal language models cannot use bidirectional_sdpa; use causal_sdpa or manual_causal.")
     if family == "encoder_only" and pos_enc == "ALiBi":
         errors.append("ALiBi is currently implemented for causal decoder_only attention only.")
 
@@ -133,7 +142,7 @@ def validate_config_dict(cfg: Dict[str, Any]) -> List[str]:
         errors.append(f"Unsupported positional_encoding: {pos_enc!r}.")
     if activation not in ("SwiGLU", "GELU", "SiLU"):
         errors.append(f"Unsupported activation: {activation!r}.")
-    if attn_mech not in ("causal_sdpa", "manual_causal"):
+    if attn_mech not in ("causal_sdpa", "manual_causal", "bidirectional_sdpa"):
         errors.append(f"Unsupported attention_mechanism: {attn_mech!r}.")
     if not (0.0 <= dropout <= 0.5):
         errors.append(f"dropout ({dropout}) must be between 0.0 and 0.5.")
@@ -232,7 +241,11 @@ if _TORCH_AVAILABLE:
             self.o_proj = nn.Linear(self.num_heads * self.head_dim, cfg.hidden_size, bias=False)
             self.dropout = cfg.dropout
 
-        def forward(self, x: torch.Tensor) -> torch.Tensor:
+        def forward(
+            self,
+            x: torch.Tensor,
+            attention_mask: Optional[torch.Tensor] = None,
+        ) -> torch.Tensor:
             bsz, seq_len, _ = x.shape
             q = self.q_proj(x).view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
             k = self.k_proj(x).view(bsz, seq_len, self.num_kv_heads, self.head_dim).transpose(1, 2)
@@ -246,7 +259,12 @@ if _TORCH_AVAILABLE:
                 v = v.repeat_interleave(self.n_rep, dim=1)
 
             is_causal = self.cfg.family != "encoder_only"
-            use_manual = self.cfg.attention_mechanism == "manual_causal" or self.cfg.positional_encoding == "ALiBi"
+            has_pad_mask = attention_mask is not None
+            use_manual = (
+                self.cfg.attention_mechanism == "manual_causal"
+                or self.cfg.positional_encoding == "ALiBi"
+                or has_pad_mask
+            )
 
             if not use_manual and hasattr(F, "scaled_dot_product_attention"):
                 out = F.scaled_dot_product_attention(
@@ -265,7 +283,14 @@ if _TORCH_AVAILABLE:
                         diagonal=1,
                     )
                     scores = scores.masked_fill(causal_mask.unsqueeze(0).unsqueeze(0), float("-inf"))
-                attn_weights = F.softmax(scores, dim=-1)
+                if has_pad_mask:
+                    assert attention_mask is not None
+                    # Mask padded key positions (attention_mask == 0). Shape: (B, 1, 1, S)
+                    key_pad = (attention_mask == 0).unsqueeze(1).unsqueeze(2)
+                    scores = scores.masked_fill(key_pad, float("-inf"))
+                attn_weights = F.softmax(scores.float(), dim=-1)
+                # Guard against all-masked rows (fully padded query rows) producing NaN
+                attn_weights = torch.nan_to_num(attn_weights, nan=0.0).to(v.dtype)
                 if self.training and self.dropout > 0.0:
                     attn_weights = F.dropout(attn_weights, p=self.dropout)
                 out = torch.matmul(attn_weights, v)
@@ -301,8 +326,12 @@ if _TORCH_AVAILABLE:
             self.ffn = ConfigurableFFN(cfg)
             self.drop = nn.Dropout(cfg.dropout)
 
-        def forward(self, x: torch.Tensor) -> torch.Tensor:
-            x = x + self.drop(self.attn(self.norm1(x)))
+        def forward(
+            self,
+            x: torch.Tensor,
+            attention_mask: Optional[torch.Tensor] = None,
+        ) -> torch.Tensor:
+            x = x + self.drop(self.attn(self.norm1(x), attention_mask=attention_mask))
             x = x + self.drop(self.ffn(self.norm2(x)))
             return x
 
@@ -331,6 +360,7 @@ if _TORCH_AVAILABLE:
             self,
             input_ids: torch.Tensor,
             labels: Optional[torch.Tensor] = None,
+            attention_mask: Optional[torch.Tensor] = None,
         ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
             bsz, seq_len = input_ids.shape
             if seq_len > self.cfg.context_length:
@@ -346,14 +376,41 @@ if _TORCH_AVAILABLE:
                 x = x + pe.to(x.dtype)
             x = self.emb_drop(x)
             for layer in self.layers:
-                x = layer(x)
+                x = layer(x, attention_mask=attention_mask)
             x = self.final_norm(x)
-            logits = self.lm_head(x)
 
+            # Separate encoder_only classification from decoder_only causal LM
+            if self.cfg.family == "encoder_only":
+                if labels is not None and labels.dim() == 1:
+                    # Sequence classification: masked mean pooling -> (B, out_dim)
+                    if attention_mask is not None:
+                        mask_f = attention_mask.unsqueeze(-1).to(x.dtype)
+                        denom = mask_f.sum(dim=1).clamp(min=1.0)
+                        pooled = (x * mask_f).sum(dim=1) / denom
+                    else:
+                        pooled = x.mean(dim=1)
+                    logits = self.lm_head(pooled)
+                    loss = F.cross_entropy(logits, labels, ignore_index=-100)
+                    return logits, loss
+                logits = self.lm_head(x)
+                loss = None
+                if labels is not None:
+                    # Token classification (no causal shift!)
+                    loss = F.cross_entropy(
+                        logits.view(-1, logits.size(-1)),
+                        labels.view(-1),
+                        ignore_index=-100,
+                    )
+                return logits, loss
+
+            logits = self.lm_head(x)
             loss = None
             if labels is not None:
                 shift_logits = logits[:, :-1, :].contiguous()
                 shift_labels = labels[:, 1:].contiguous()
+                if attention_mask is not None:
+                    shift_mask = attention_mask[:, 1:].contiguous()
+                    shift_labels = shift_labels.masked_fill(shift_mask == 0, -100)
                 loss = F.cross_entropy(
                     shift_logits.view(-1, shift_logits.size(-1)),
                     shift_labels.view(-1),
@@ -395,7 +452,7 @@ if _TORCH_AVAILABLE:
                         remove_mask[..., 1:] = remove_mask[..., :-1].clone()
                         remove_mask[..., 0] = False
                         sorted_logits = sorted_logits.masked_fill(remove_mask, float("-inf"))
-                        scaled = torch.zeros_like(scaled).scatter(1, sorted_idx, sorted_logits)
+                        scaled = torch.full_like(scaled, float("-inf")).scatter(1, sorted_idx, sorted_logits)
                     probs = F.softmax(scaled, dim=-1)
                     next_token = torch.multinomial(probs, num_samples=1)
 

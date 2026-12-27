@@ -41,13 +41,21 @@ export function validateTransformerConfig(config: TransformerConfig): string[] {
   if (config.family === 'encoder_only' && config.attentionMechanism === 'causal_sdpa') {
     errors.push('encoder_only architecture uses bidirectional attention and is incompatible with causal_sdpa.');
   }
+  if (config.family === 'decoder_only' && config.attentionMechanism === 'bidirectional_sdpa') {
+    errors.push('decoder_only causal language models cannot use bidirectional_sdpa; use causal_sdpa or manual_causal.');
+  }
   if (config.family === 'encoder_decoder') {
     errors.push('encoder_decoder training is not yet implemented in the PyTorch worker; use decoder_only for causal LM training.');
   }
   if (config.family === 'encoder_only' && config.positionalEncoding === 'ALiBi') {
     errors.push('ALiBi is currently implemented for causal decoder_only attention only.');
   }
-  if (config.attentionMechanism && config.attentionMechanism !== 'causal_sdpa' && config.attentionMechanism !== 'manual_causal') {
+  if (
+    config.attentionMechanism &&
+    config.attentionMechanism !== 'causal_sdpa' &&
+    config.attentionMechanism !== 'manual_causal' &&
+    config.attentionMechanism !== 'bidirectional_sdpa'
+  ) {
     errors.push(`Unsupported attentionMechanism: ${String(config.attentionMechanism)}.`);
   }
   return errors;
@@ -55,6 +63,7 @@ export function validateTransformerConfig(config: TransformerConfig): string[] {
 
 export function serializeArchitectureForWorker(config: TransformerConfig): Record<string, unknown> {
   const est = estimateTransformer(config);
+  const defaultAttention = config.family === 'encoder_only' ? 'bidirectional_sdpa' : 'causal_sdpa';
   return {
     id: config.id,
     name: config.name,
@@ -71,7 +80,7 @@ export function serializeArchitectureForWorker(config: TransformerConfig): Recor
     normalization: config.normalization,
     positional_encoding: config.positionalEncoding,
     activation: config.activation,
-    attention_mechanism: config.attentionMechanism ?? 'causal_sdpa',
+    attention_mechanism: config.attentionMechanism ?? defaultAttention,
     tie_embeddings: config.tieEmbeddings,
     dropout: config.dropout,
     estimated_parameters: est.totalParams,

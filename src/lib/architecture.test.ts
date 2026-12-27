@@ -95,3 +95,27 @@ test('serializes architecture for Python worker and generates PyTorch class code
   assert.ok(code.includes('apply_rope'));
   assert.ok(code.includes('attention_mechanism: str = "causal_sdpa"'));
 });
+
+test('enforces bidirectional_sdpa on encoder_only and rejects it on decoder_only', () => {
+  const encValid = validateTransformerConfig({
+    ...baseConfig,
+    family: 'encoder_only',
+    attentionMechanism: 'bidirectional_sdpa',
+  });
+  assert.deepEqual(encValid, []);
+
+  const decInvalid = validateTransformerConfig({
+    ...baseConfig,
+    family: 'decoder_only',
+    attentionMechanism: 'bidirectional_sdpa',
+  });
+  assert.ok(decInvalid.some((e) => e.includes('bidirectional_sdpa')));
+
+  const encSerialized = serializeArchitectureForWorker({
+    ...baseConfig,
+    family: 'encoder_only',
+    attentionMechanism: undefined,
+  });
+  assert.equal(encSerialized.attention_mechanism, 'bidirectional_sdpa');
+});
+

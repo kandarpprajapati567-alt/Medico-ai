@@ -322,3 +322,66 @@ def parse_jsonl_rows(raw_text: str) -> Tuple[List[Dict[str, Any]], int]:
         except json.JSONDecodeError:
             invalid += 1
     return rows, invalid
+
+
+def verify_tokenizer_model_compatibility(
+    tokenizer: MedicoTokenizer,
+    model_vocab_size: int,
+    strict_exact: bool = False,
+) -> Dict[str, Any]:
+    """Verifies special tokens, contiguous vocab IDs, and embedding bounds against model_vocab_size."""
+    errors: List[str] = []
+    warnings: List[str] = []
+    tok_size = tokenizer.vocab_size
+    required_specials = ["<pad>", "<bos>", "<eos>", "<unk>"]
+    special_ids: Dict[str, int] = {}
+
+    if not isinstance(model_vocab_size, int) or model_vocab_size < 16:
+        errors.append(f"Invalid model_vocab_size ({model_vocab_size}); must be an integer >= 16.")
+
+    for idx, tok in enumerate(tokenizer.vocab):
+        if tokenizer.token_to_id.get(tok) != idx:
+            errors.append(f"Tokenizer vocab/tokenToId mismatch at index {idx} for {tok!r}.")
+            break
+
+    for sp in required_specials:
+        tid = tokenizer.token_to_id.get(sp)
+        if not isinstance(tid, int):
+            errors.append(f"Required special token {sp} is missing from tokenizer.")
+        else:
+            special_ids[sp] = tid
+            if tid < 0 or tid >= model_vocab_size:
+                errors.append(f"Special token {sp} (id={tid}) is outside model embedding bounds [0, {model_vocab_size}).")
+            if tid < 0 or tid >= tok_size:
+                errors.append(f"Special token {sp} (id={tid}) is outside tokenizer vocab bounds [0, {tok_size}).")
+
+    if tok_size > model_vocab_size:
+        errors.append(
+            f"Tokenizer vocab size ({tok_size}) exceeds model embedding size ({model_vocab_size}). "
+            "Refusing to silently resize model embeddings."
+        )
+
+    exact_match = tok_size == model_vocab_size
+    unused_slots = max(0, model_vocab_size - tok_size)
+
+    if strict_exact and not exact_match:
+        errors.append(
+            f"Strict vocab equality required: tokenizer.vocab_size ({tok_size}) != model vocab_size ({model_vocab_size})."
+        )
+    elif not exact_match and tok_size < model_vocab_size:
+        warnings.append(
+            f"Padded embeddings: model vocab_size ({model_vocab_size}) > tokenizer.vocab_size ({tok_size}); "
+            f"{unused_slots} embedding rows are unused."
+        )
+
+    return {
+        "compatible": len(errors) == 0,
+        "exactVocabMatch": exact_match,
+        "tokenizerVocabSize": tok_size,
+        "modelVocabSize": model_vocab_size,
+        "unusedEmbeddingSlots": unused_slots,
+        "specialTokenIds": special_ids,
+        "errors": errors,
+        "warnings": warnings,
+    }
+

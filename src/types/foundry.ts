@@ -185,7 +185,18 @@ export interface MedicalDataset {
 export type ModelTrack = 'MEDICO-LM-Research' | 'MEDICO-Clinical';
 export type ArchitectureFamily = 'decoder_only' | 'encoder_only' | 'encoder_decoder';
 
-export type AttentionMechanism = 'causal_sdpa' | 'manual_causal';
+export type AttentionMechanism = 'causal_sdpa' | 'manual_causal' | 'bidirectional_sdpa';
+
+export interface TokenizerModelCompatibilityReport {
+  compatible: boolean;
+  exactVocabMatch: boolean;
+  tokenizerVocabSize: number;
+  modelVocabSize: number;
+  unusedEmbeddingSlots: number;
+  specialTokenIds: Record<string, number>;
+  errors: string[];
+  warnings: string[];
+}
 
 export interface TransformerConfig {
   id: string;

@@ -46,7 +46,22 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from medico_model import MedicoConfig, MedicoTransformer
-from medico_tokenizer import MedicoTokenizer, encode_dataset_stream, parse_jsonl_rows
+from medico_tokenizer import (
+    MedicoTokenizer,
+    encode_dataset_stream,
+    parse_jsonl_rows,
+    verify_tokenizer_model_compatibility,
+)
+
+
+def build_auth_headers(token: Optional[str] = None, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    headers: Dict[str, str] = {}
+    resolved = token if token is not None else os.environ.get("FOUNDRY_WORKER_TOKEN", "").strip()
+    if resolved:
+        headers["Authorization"] = f"Bearer {resolved}"
+    if extra:
+        headers.update(extra)
+    return headers
 
 
 def detect_device_info() -> Dict[str, Any]:
@@ -182,21 +197,26 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def report_job_failure(base_url: str, job_id: str, message: str) -> None:
+def report_job_failure(base_url: str, job_id: str, message: str, token: Optional[str] = None) -> None:
     print(f"[Worker] FAIL {job_id}: {message}", file=sys.stderr)
     try:
         requests.post(
             f"{base_url}/api/training/jobs/{job_id}/fail",
             json={"errorMessage": message[:1000]},
+            headers=build_auth_headers(token),
             timeout=15,
         )
     except Exception as exc:
         print(f"[Worker] Could not post failure status: {exc}", file=sys.stderr)
 
 
-def check_job_cancelled(base_url: str, job_id: str) -> bool:
+def check_job_cancelled(base_url: str, job_id: str, token: Optional[str] = None) -> bool:
     try:
-        resp = requests.get(f"{base_url}/api/training/jobs/{job_id}/status", timeout=10)
+        resp = requests.get(
+            f"{base_url}/api/training/jobs/{job_id}/status",
+            headers=build_auth_headers(token),
+            timeout=10,
+        )
         if resp.status_code == 200:
             return resp.json().get("status") == "cancelled"
     except Exception:
@@ -260,6 +280,73 @@ def evaluate_validation_loss(
     return sum(losses) / len(losses)
 
 
+def upload_checkpoint_chunked(
+    base_url: str,
+    job_id: str,
+    ckpt_path: str,
+    step: int,
+    epoch: float,
+    train_loss: float,
+    val_loss: Optional[float],
+    perplexity: Optional[float],
+    digest: str,
+    chunk_size_bytes: int = 4 * 1024 * 1024,
+    token: Optional[str] = None,
+) -> Dict[str, Any]:
+    total_bytes = os.path.getsize(ckpt_path)
+    init_resp = requests.post(
+        f"{base_url}/api/training/jobs/{job_id}/checkpoint/upload/init",
+        json={
+            "step": step,
+            "epoch": round(epoch, 3),
+            "format": "pytorch_pt",
+            "totalBytes": total_bytes,
+            "chunkSizeBytes": chunk_size_bytes,
+            "workerSha256": digest,
+            "trainLoss": round(train_loss, 5),
+            "valLoss": round(val_loss, 5) if val_loss is not None else None,
+            "perplexity": round(perplexity, 3) if perplexity is not None else None,
+        },
+        headers=build_auth_headers(token),
+        timeout=30,
+    )
+    session = assert_json_response(init_resp, "POST checkpoint/upload/init")
+    upload_id = session["uploadId"]
+    actual_chunk_size = int(session["chunkSizeBytes"])
+    total_chunks = int(session["totalChunks"])
+    received = set(int(i) for i in session.get("receivedChunks", []))
+
+    with open(ckpt_path, "rb") as f:
+        for idx in range(total_chunks):
+            f.seek(idx * actual_chunk_size)
+            chunk = f.read(actual_chunk_size)
+            if idx in received:
+                continue
+            chunk_sha = hashlib.sha256(chunk).hexdigest()
+            put_resp = requests.put(
+                f"{base_url}/api/training/jobs/{job_id}/checkpoint/upload/{upload_id}/chunk/{idx}",
+                data=chunk,
+                headers=build_auth_headers(
+                    token,
+                    {
+                        "Content-Type": "application/octet-stream",
+                        "X-Medico-Chunk-Sha256": chunk_sha,
+                    },
+                ),
+                timeout=120,
+            )
+            if put_resp.status_code >= 300:
+                raise RuntimeError(f"Chunk {idx}/{total_chunks} upload failed (HTTP {put_resp.status_code}): {put_resp.text[:300]}")
+            print(f"[Worker] Uploaded chunk {idx + 1}/{total_chunks} ({len(chunk)} B, sha256={chunk_sha[:10]}...)")
+
+    fin_resp = requests.post(
+        f"{base_url}/api/training/jobs/{job_id}/checkpoint/upload/{upload_id}/finalize",
+        headers=build_auth_headers(token),
+        timeout=120,
+    )
+    return assert_json_response(fin_resp, "POST checkpoint/upload/finalize")
+
+
 def upload_checkpoint_bundle(
     base_url: str,
     job_id: str,
@@ -269,8 +356,46 @@ def upload_checkpoint_bundle(
     train_loss: float,
     val_loss: Optional[float],
     perplexity: Optional[float],
-) -> None:
+    token: Optional[str] = None,
+    chunk_threshold_bytes: int = 4 * 1024 * 1024,
+) -> Dict[str, Any]:
     digest = sha256_file(ckpt_path)
+    total_bytes = os.path.getsize(ckpt_path)
+
+    # Check server limits dynamically; default to resumable 4 MB chunks for anything above threshold.
+    try:
+        lim_resp = requests.get(
+            f"{base_url}/api/workers/limits",
+            headers=build_auth_headers(token),
+            timeout=10,
+        )
+        if lim_resp.status_code == 200:
+            lim = lim_resp.json()
+            chunk_threshold_bytes = min(chunk_threshold_bytes, int(lim.get("recommendedChunkBytes", chunk_threshold_bytes)))
+    except Exception:
+        pass
+
+    if total_bytes > chunk_threshold_bytes:
+        body = upload_checkpoint_chunked(
+            base_url=base_url,
+            job_id=job_id,
+            ckpt_path=ckpt_path,
+            step=step,
+            epoch=epoch,
+            train_loss=train_loss,
+            val_loss=val_loss,
+            perplexity=perplexity,
+            digest=digest,
+            chunk_size_bytes=chunk_threshold_bytes,
+            token=token,
+        )
+        print(
+            f"[Worker] Finalized chunked checkpoint step={step} size={total_bytes}B "
+            f"server_sha256={body.get('serverComputedSha256', '')[:12]}... "
+            f"verified={body.get('checksumVerifiedByServer')}"
+        )
+        return body
+
     with open(ckpt_path, "rb") as f:
         data = f.read()
 
@@ -290,10 +415,13 @@ def upload_checkpoint_bundle(
         f"{base_url}/api/training/jobs/{job_id}/checkpoint/upload",
         params=params,
         data=data,
-        headers={
-            "Content-Type": "application/octet-stream",
-            "X-Medico-Worker-Sha256": digest,
-        },
+        headers=build_auth_headers(
+            token,
+            {
+                "Content-Type": "application/octet-stream",
+                "X-Medico-Worker-Sha256": digest,
+            },
+        ),
         timeout=120,
     )
     if resp.status_code >= 300:
@@ -304,6 +432,7 @@ def upload_checkpoint_bundle(
         f"server_sha256={body.get('serverComputedSha256', '')[:12]}... "
         f"verified={body.get('checksumVerifiedByServer')}"
     )
+    return body
 
 
 def run_training_job(
@@ -312,6 +441,7 @@ def run_training_job(
     job: Dict[str, Any],
     out_dir: str = "./checkpoints",
     upload_optimizer: bool = False,
+    token: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     os.makedirs(out_dir, exist_ok=True)
     job_id = job["id"]
@@ -322,27 +452,32 @@ def run_training_job(
     # 1. Load & validate exact tokenizer from job bundle (no UTF-8 fallback!)
     tok_data = job.get("tokenizer")
     if not tok_data:
-        report_job_failure(base_url, job_id, "Job bundle missing saved BPE tokenizer.")
+        report_job_failure(base_url, job_id, "Job bundle missing saved BPE tokenizer.", token=token)
         return
     try:
         tokenizer = MedicoTokenizer.from_dict(tok_data)
     except Exception as exc:
-        report_job_failure(base_url, job_id, f"Invalid tokenizer bundle: {exc}")
+        report_job_failure(base_url, job_id, f"Invalid tokenizer bundle: {exc}", token=token)
         return
 
-    # 2. Construct exact configured MedicoTransformer (no TinyCausalLM!)
+    # 2. Construct exact configured MedicoTransformer (no TinyCausalLM, no silent vocab resizing!)
     arch_data = job.get("architectureConfig")
     if not arch_data:
-        report_job_failure(base_url, job_id, "Job bundle missing architectureConfig.")
+        report_job_failure(base_url, job_id, "Job bundle missing architectureConfig.", token=token)
         return
     try:
-        cfg = MedicoConfig.from_dict(arch_data, tokenizer_vocab_size=tokenizer.vocab_size)
+        cfg = MedicoConfig.from_dict(arch_data)
+        compat = verify_tokenizer_model_compatibility(tokenizer, cfg.vocab_size, strict_exact=False)
+        if not compat["compatible"]:
+            raise ValueError("; ".join(compat["errors"]))
+        for w in compat["warnings"]:
+            print(f"[Worker WARN] {w}")
         errors = cfg.validate()
         if errors:
             raise ValueError("; ".join(errors))
         model = MedicoTransformer(cfg).to(device)
     except Exception as exc:
-        report_job_failure(base_url, job_id, f"Architecture construction failed: {exc}")
+        report_job_failure(base_url, job_id, f"Architecture construction failed: {exc}", token=token)
         return
 
     hp = job.get("hyperparameters", {})
@@ -358,13 +493,17 @@ def run_training_job(
 
     # 3. Fetch & tokenize REAL train + held-out validation splits
     ds_id = job["datasetId"]
-    train_resp = requests.get(f"{base_url}/api/datasets/{ds_id}/export?split=train&format=jsonl", timeout=30)
+    train_resp = requests.get(
+        f"{base_url}/api/datasets/{ds_id}/export?split=train&format=jsonl",
+        headers=build_auth_headers(token),
+        timeout=30,
+    )
     if train_resp.status_code != 200:
-        report_job_failure(base_url, job_id, f"Failed to fetch train split: HTTP {train_resp.status_code} {train_resp.text[:200]}")
+        report_job_failure(base_url, job_id, f"Failed to fetch train split: HTTP {train_resp.status_code} {train_resp.text[:200]}", token=token)
         return
     train_rows, train_invalid = parse_jsonl_rows(train_resp.text)
     if not train_rows:
-        report_job_failure(base_url, job_id, "Training split is empty or malformed JSONL. Refusing to fabricate fallback data.")
+        report_job_failure(base_url, job_id, "Training split is empty or malformed JSONL. Refusing to fabricate fallback data.", token=token)
         return
 
     train_encoded = encode_dataset_stream(train_rows, tokenizer, effective_ctx)
@@ -372,7 +511,8 @@ def run_training_job(
     if len(train_token_list) < 16:
         report_job_failure(
             base_url, job_id,
-            f"Training split yielded only {len(train_token_list)} BPE tokens (invalid rows={train_invalid}). Add more data."
+            f"Training split yielded only {len(train_token_list)} BPE tokens (invalid rows={train_invalid}). Add more data.",
+            token=token,
         )
         return
 
@@ -381,11 +521,16 @@ def run_training_job(
     if len(train_token_list) < seq_len + 2:
         report_job_failure(
             base_url, job_id,
-            f"Insufficient tokens ({len(train_token_list)}) for sequence length {seq_len}."
+            f"Insufficient tokens ({len(train_token_list)}) for sequence length {seq_len}.",
+            token=token,
         )
         return
 
-    val_resp = requests.get(f"{base_url}/api/datasets/{ds_id}/export?split=val&format=jsonl", timeout=30)
+    val_resp = requests.get(
+        f"{base_url}/api/datasets/{ds_id}/export?split=val&format=jsonl",
+        headers=build_auth_headers(token),
+        timeout=30,
+    )
     val_token_list: List[int] = []
     if val_resp.status_code == 200 and val_resp.text.strip():
         val_rows, _ = parse_jsonl_rows(val_resp.text)
@@ -415,7 +560,7 @@ def run_training_job(
     if resume_url:
         try:
             full_resume_url = resume_url if resume_url.startswith("http") else f"{base_url}{resume_url}"
-            r_resp = requests.get(full_resume_url, timeout=120)
+            r_resp = requests.get(full_resume_url, headers=build_auth_headers(token), timeout=120)
             r_resp.raise_for_status()
             resume_path = os.path.join(out_dir, f"{job_id}-resume.pt")
             with open(resume_path, "wb") as f:
@@ -428,7 +573,7 @@ def run_training_job(
             tokens_processed = int(state.get("tokens_processed", 0))
             print(f"[Worker] Resumed job {job_id} from checkpoint step={start_step}")
         except Exception as exc:
-            report_job_failure(base_url, job_id, f"Failed to resume from checkpoint: {exc}")
+            report_job_failure(base_url, job_id, f"Failed to resume from checkpoint: {exc}", token=token)
             return
 
     print(
@@ -448,7 +593,7 @@ def run_training_job(
     peak_vram_gb = 0.0
 
     for step in range(start_step + 1, total_steps + 1):
-        if check_job_cancelled(base_url, job_id):
+        if check_job_cancelled(base_url, job_id, token=token):
             print(f"[Worker] Job {job_id} cancelled by control plane at step {step}.")
             return
 
@@ -534,7 +679,12 @@ def run_training_job(
                 f"vram={vram_gb:.2f}GB (peak={peak_vram_gb:.2f}GB) util={gpu_util_pct}% tok/s={throughput:.1f}"
             ),
         }
-        requests.post(f"{base_url}/api/training/jobs/{job_id}/metrics", json=metric_payload, timeout=15)
+        requests.post(
+            f"{base_url}/api/training/jobs/{job_id}/metrics",
+            json=metric_payload,
+            headers=build_auth_headers(token),
+            timeout=15,
+        )
 
         if step == total_steps or step % ckpt_interval == 0:
             ckpt_path = os.path.join(out_dir, f"{job_id}-step{step}.pt")
@@ -587,6 +737,7 @@ def run_training_job(
                 train_loss=last_train_loss,
                 val_loss=last_val_loss,
                 perplexity=last_perplexity,
+                token=token,
             )
             last_uploaded_ckpt = {
                 "path": ckpt_path,
@@ -606,13 +757,19 @@ def run_training_job(
     requests.post(
         f"{base_url}/api/training/jobs/{job_id}/complete",
         json={"actualDevice": device_type, "tokensProcessed": tokens_processed, "durationSec": total_duration},
+        headers=build_auth_headers(token),
         timeout=15,
     )
     print(f"[Worker] Job {job_id} completed successfully on {device_type.upper()} in {total_duration}s (peak VRAM={peak_vram_gb:.2f} GB).")
     return last_uploaded_ckpt
 
 
-def run_inference_request(base_url: str, req: Dict[str, Any], cache_dir: str = "./checkpoints") -> None:
+def run_inference_request(
+    base_url: str,
+    req: Dict[str, Any],
+    cache_dir: str = "./checkpoints",
+    token: Optional[str] = None,
+) -> None:
     os.makedirs(cache_dir, exist_ok=True)
     req_id = req["id"]
     ckpt_id = req["checkpointId"]
@@ -625,7 +782,7 @@ def run_inference_request(base_url: str, req: Dict[str, Any], cache_dir: str = "
         ckpt_url = f"{base_url}/api/artifacts/checkpoints/{ckpt_id}"
         ckpt_path = os.path.join(cache_dir, f"infer-{ckpt_id}.pt")
         if not os.path.exists(ckpt_path):
-            resp = requests.get(ckpt_url, timeout=120)
+            resp = requests.get(ckpt_url, headers=build_auth_headers(token), timeout=120)
             resp.raise_for_status()
             with open(ckpt_path, "wb") as f:
                 f.write(resp.content)
@@ -676,6 +833,7 @@ def run_inference_request(base_url: str, req: Dict[str, Any], cache_dir: str = "
                 "latencyMs": latency_ms,
                 "actualDevice": device_type,
             },
+            headers=build_auth_headers(token),
             timeout=20,
         )
         print(f"[Worker] Inference {req_id} done ({len(new_ids)} tok in {latency_ms}ms on {device_type.upper()})")
@@ -684,6 +842,7 @@ def run_inference_request(base_url: str, req: Dict[str, Any], cache_dir: str = "
         requests.post(
             f"{base_url}/api/inference/requests/{req_id}/complete",
             json={"status": "failed", "errorMessage": str(exc)[:600], "actualDevice": device_type},
+            headers=build_auth_headers(token),
             timeout=15,
         )
 
@@ -691,6 +850,7 @@ def run_inference_request(base_url: str, req: Dict[str, Any], cache_dir: str = "
 def main() -> None:
     parser = argparse.ArgumentParser(description="MEDICO AI Foundry Configurable PyTorch Worker")
     parser.add_argument("--url", default=os.environ.get("FOUNDRY_URL", "http://localhost:3000"))
+    parser.add_argument("--token", default=os.environ.get("FOUNDRY_WORKER_TOKEN", ""), help="Bearer token for remote Foundry worker auth.")
     parser.add_argument("--name", default="Colab-PyTorch-Worker")
     parser.add_argument("--provider", choices=["colab", "remote_pytorch", "cloud_gpu", "local"], default="colab")
     parser.add_argument("--poll-seconds", type=int, default=6)
@@ -700,6 +860,7 @@ def main() -> None:
     args = parser.parse_args()
 
     base_url = args.url.rstrip("/")
+    worker_token = args.token.strip() or None
     dev = detect_device_info()
     print(
         f"[Worker] Python={platform.python_version()} | PyTorch={torch.__version__} "
@@ -729,6 +890,7 @@ def main() -> None:
             "torchVersion": torch.__version__,
             "cudaVersion": dev["cudaVersion"],
         },
+        headers=build_auth_headers(worker_token),
         timeout=15,
     )
     worker_id = assert_json_response(reg_resp, "POST /api/workers/register")["id"]
@@ -745,21 +907,30 @@ def main() -> None:
             requests.post(
                 f"{base_url}/api/workers/{worker_id}/heartbeat",
                 json={"vramUsedGb": vram_used, "gpuUtilizationPct": gpu_util, "status": "online"},
+                headers=build_auth_headers(worker_token),
                 timeout=10,
             )
 
-            next_job_resp = requests.get(f"{base_url}/api/workers/{worker_id}/next-job", timeout=10)
+            next_job_resp = requests.get(
+                f"{base_url}/api/workers/{worker_id}/next-job",
+                headers=build_auth_headers(worker_token),
+                timeout=10,
+            )
             if next_job_resp.status_code == 200:
                 job = next_job_resp.json().get("job")
                 if job:
-                    run_training_job(base_url, worker_id, job, upload_optimizer=args.upload_optimizer)
+                    run_training_job(base_url, worker_id, job, upload_optimizer=args.upload_optimizer, token=worker_token)
                     continue
 
-            next_inf_resp = requests.get(f"{base_url}/api/workers/{worker_id}/next-inference", timeout=10)
+            next_inf_resp = requests.get(
+                f"{base_url}/api/workers/{worker_id}/next-inference",
+                headers=build_auth_headers(worker_token),
+                timeout=10,
+            )
             if next_inf_resp.status_code == 200:
                 inf_req = next_inf_resp.json().get("request")
                 if inf_req:
-                    run_inference_request(base_url, inf_req)
+                    run_inference_request(base_url, inf_req, token=worker_token)
                     continue
         except KeyboardInterrupt:
             print("\n[Worker] Shutting down.")
